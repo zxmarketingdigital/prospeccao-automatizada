@@ -63,6 +63,7 @@ REQUIRED_SCRIPTS = [
     "apify_scraper.py",
     "rate_limiter.py",
     "copy_generator.py",
+    "lib.py",
 ]
 
 

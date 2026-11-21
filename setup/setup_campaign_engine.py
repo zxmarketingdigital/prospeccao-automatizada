@@ -45,7 +45,8 @@ def explain_engine():
     print("    3. DISPARA mensagens via WhatsApp (Evolution API) e Email (Resend)")
     print("    4. CONTROLA limites para evitar bloqueio (rate limiter integrado)")
     print("    5. REGISTRA cada acao no banco de dados (prospects.db)")
-    print("    6. ATUALIZA o dashboard HTML com status em tempo real\n")
+    print("    6. ATUALIZA o dashboard HTML com status em tempo real")
+    print("    7. PARA a sequencia de quem responde (confere as respostas no WhatsApp)\n")
     print("  Resultado: voce acorda todo dia com novos leads sendo abordados,")
     print("  respostas registradas e um painel visual para acompanhar tudo.\n")
 
@@ -57,9 +58,14 @@ def explain_engine():
 SCRIPTS_TO_COPY = [
     "prospecting_engine.py",
     "copy_generator.py",
+    "lib.py",
     "apify_scraper.py",
     "rate_limiter.py",
 ]
+
+# Scripts deste repositorio: sempre atualizados, para o aluno que ja' instalou
+# receber as correcoes e novidades. Os demais nao sao sobrescritos se ja' existem.
+ALWAYS_UPDATE = {"prospecting_engine.py", "copy_generator.py", "lib.py"}
 
 
 def install_scripts():
@@ -82,8 +88,8 @@ def install_scripts():
             continue
 
         if dest.exists():
-            # Sempre atualiza o engine principal; pula os auxiliares se ja existem
-            if script_name == "prospecting_engine.py":
+            # Sempre atualiza os scripts do repo; pula os auxiliares se ja existem
+            if script_name in ALWAYS_UPDATE:
                 shutil.copy2(src, dest)
                 copied.append(script_name)
                 print(f"  [atualizado] {script_name} → {dest}")
@@ -121,11 +127,11 @@ def run_dry_run():
         print("  O dry-run sera possivel apos instalar o script nas proximas aulas.\n")
         return
 
-    print(f"  Executando: python3 {engine_path} --dry-run\n")
+    print(f"  Executando: python3 {engine_path} --send --dry-run\n")
     print("  " + "-" * 55)
 
     result = subprocess.run(
-        [sys.executable, str(engine_path), "--dry-run"],
+        [sys.executable, str(engine_path), "--send", "--dry-run"],
         capture_output=True,
         text=True,
         timeout=60,
@@ -157,10 +163,11 @@ def show_flags():
     flags = [
         ("--search",              "Busca novos leads via APIFY (sem disparar)"),
         ("--send",                "Executa disparos (WhatsApp + Email)"),
-        ("--dry-run",             "Simula todo o fluxo sem enviar nada"),
+        ("--dry-run",             "Simula (junto de --send/--daily) sem enviar nada"),
+        ("--check-replies",       "Confere no WhatsApp quem respondeu e para a sequencia"),
         ("--mark-responded PHONE","Marca lead como 'respondeu' pelo telefone"),
         ("--dashboard",           "Regenera leads.json + abre dashboard no browser"),
-        ("--daily",               "search + send + dashboard (para automacao diaria)"),
+        ("--daily",               "search + respostas + send + dashboard (automacao diaria)"),
         ("--limit N",             "Limita a N leads por execucao"),
     ]
 
@@ -172,7 +179,8 @@ def show_flags():
 
     print("  Exemplos de uso direto:")
     engine = "python3 ~/.operacao-ia/scripts/prospecting_engine.py"
-    print(f"    {engine} --dry-run")
+    print(f"    {engine} --send --dry-run")
+    print(f"    {engine} --check-replies")
     print(f"    {engine} --search --limit 10")
     print(f"    {engine} --send --limit 5")
     print(f"    {engine} --daily")

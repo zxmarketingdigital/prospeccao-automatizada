@@ -12,6 +12,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT_DIR = SCRIPT_DIR.parent
 sys.path.insert(0, str(ROOT_DIR / "scripts"))
 
+from copy_generator import normalize_link_agenda
 from lib import (
     CONFIG_PATH,
     PLATFORM,
@@ -148,6 +149,21 @@ def run_questionnaire():
     auto_raw = ask("Ativar busca diaria? (s/n)", default="s").lower()
     auto_daily = auto_raw in ("s", "sim", "y", "yes", "1", "true")
 
+    # Opcional: link da agenda (Google Calendar, Cal.com, Calendly...)
+    print()
+    print("  Opcional — Link da sua agenda (Google Calendar, Cal.com...)")
+    print("  Entra nas mensagens como convite para marcar uma conversa.")
+    print("  Deixe em branco para nao usar: as mensagens seguem sem esse trecho.")
+    link_agenda = ""
+    while True:
+        link_raw = ask("Link da agenda (pode deixar em branco)", default="")
+        if not link_raw:
+            break
+        link_agenda = normalize_link_agenda(link_raw)
+        if link_agenda:
+            break
+        print("  Esse link nao parece valido (ex.: https://cal.com/seu-nome/30min). Tente de novo ou deixe em branco.")
+
     return {
         "agency_name": agency_name,
         "sender_name": sender_name,
@@ -159,6 +175,7 @@ def run_questionnaire():
         "channels": channels,
         "differentials": differentials,
         "auto_daily": auto_daily,
+        "link_agenda": link_agenda,
         "created_at": now_iso(),
     }
 
@@ -186,6 +203,7 @@ def print_summary(profile):
     print(f"  Diferenciais      : {diff_str}")
     auto_str = "Sim" if profile["auto_daily"] else "Nao"
     print(f"  Busca diaria auto : {auto_str}")
+    print(f"  Link da agenda    : {profile.get('link_agenda') or '(nao usar)'}")
     print()
     print("  " + "=" * 46)
     print()

@@ -13,6 +13,8 @@ Uso via CLI:
 
 import argparse
 import json
+import os
+import re
 import sys
 from pathlib import Path
 
@@ -28,12 +30,15 @@ from lib import PROSPECTING_TEMPLATES_DIR
 # Estrutura: GENERIC_TEMPLATES[channel][day] = (subject_or_none, body_template)
 # Placeholders: {sender_name}, {agency_name}, {business_name}, {segment},
 #               {location}, {price}, {first_name}
+# Opcional: {{link_agenda}} — link da agenda do aluno (config "link_agenda").
+#           Vazio/invalido => a frase que contem o placeholder some por inteiro.
 
 GENERIC_WPP = {
     1: (
         "Oi! Aqui e o {sender_name}, da {agency_name} 👋\n\n"
         "Estava pesquisando {segment} em {location} e conheci o trabalho da {business_name}. "
         "Posso te mostrar como ajudamos negocios como o seu a crescer online?\n\n"
+        "Se preferir, escolha um horario direto na minha agenda: {{link_agenda}}\n\n"
         "{sender_name} - {agency_name}"
     ),
     2: (
@@ -54,7 +59,8 @@ GENERIC_WPP = {
         "{first_name}, pergunta rapida:\n\n"
         "Hoje, quando um novo cliente pesquisa '{segment} em {location}', "
         "a {business_name} aparece antes dos concorrentes?\n\n"
-        "Se a resposta for nao — posso te ajudar a mudar isso."
+        "Se a resposta for nao — posso te ajudar a mudar isso.\n\n"
+        "Pra conversarmos, escolha um horario aqui: {{link_agenda}}"
     ),
     5: (
         "Oi {first_name}!\n\n"
@@ -70,7 +76,8 @@ GENERIC_WPP = {
         "Temos uma vaga disponivel para {segment} em {location} no nosso programa de "
         "presenca digital. Investimento: {price}.\n\n"
         "So estamos aceitando 3 negocios por cidade por mes. "
-        "Quer garantir sua vaga? Me responde aqui 🎯"
+        "Quer garantir sua vaga? Me responde aqui 🎯\n\n"
+        "Se preferir, agende uma conversa rapida: {{link_agenda}}"
     ),
     7: (
         "Oi {first_name}, vou ser direto:\n\n"
@@ -103,6 +110,7 @@ GENERIC_EMAIL = {
         "atrair mais clientes.\n\n"
         "Gostaria de apresentar em uma conversa rapida (15 minutos) como podemos ajudar. "
         "Ha algum horario disponivel nesta semana?\n\n"
+        "Se preferir, escolha um horario direto na minha agenda: {{link_agenda}}\n\n"
         "Atenciosamente,\n"
         "{sender_name}\n"
         "{agency_name}"
@@ -142,6 +150,7 @@ GENERIC_EMAIL = {
         "oportunidade real de crescimento que podemos explorar juntos.\n\n"
         "Tenho 15 minutos para mostrar um diagnostico gratuito da sua presenca digital. "
         "Qual o melhor horario para voce?\n\n"
+        "Para escolher o melhor horario, use a minha agenda: {{link_agenda}}\n\n"
         "Atenciosamente,\n"
         "{sender_name}\n"
         "{agency_name}"
@@ -173,6 +182,7 @@ GENERIC_EMAIL = {
         "- Relatorio mensal de resultados\n"
         "- Suporte direto via WhatsApp\n\n"
         "Se tiver interesse, podemos agendar uma conversa ainda esta semana.\n\n"
+        "Para agendar, escolha um horario na minha agenda: {{link_agenda}}\n\n"
         "Atenciosamente,\n"
         "{sender_name}\n"
         "{agency_name}"
@@ -209,8 +219,103 @@ def _load_segment_template(segment: str):
         return None
 
 
+# ---------------------------------------------------------------------------
+# Link de agenda ({{link_agenda}}) — opcional
+# ---------------------------------------------------------------------------
+
+# Aceita {{link_agenda}} (padrao) e {link_agenda} (igual aos outros placeholders).
+_AGENDA_TOKEN_RE = re.compile(r"\{\{\s*link_agenda\s*\}\}|\{link_agenda\}")
+# host com ponto, sem espaco/aspas/chaves (chaves quebrariam o str.format_map)
+_LINK_RE = re.compile(r"^https?://[^\s\x00-\x1f\x7f<>\"'{}]+\.[^\s\x00-\x1f\x7f<>\"'{}]+$", re.IGNORECASE)
+
+# host: labels nao vazios [a-z0-9-] sem hifen nas pontas, com TLD alfabetico de 2+ letras
+_HOST_RE = re.compile(r"^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$", re.IGNORECASE)
+
+# Valor especial de lead_data["link_agenda"]: mantem o placeholder no texto
+# (usado ao GERAR templates em disco, para preencher so' na hora do envio).
+KEEP_AGENDA_TOKEN = "{{link_agenda}}"
+_AGENDA_SENTINEL = "\x00LINK_AGENDA\x00"
+
+
+def normalize_link_agenda(raw) -> str:
+    """
+    Devolve um link http(s) valido ou "" (nunca um link quebrado).
+
+    Aceita link sem esquema (ex.: "cal.com/seu-nome/30min" vira "https://...").
+    Texto com espaco, sem ponto no dominio, esquema que nao seja http/https ou
+    qualquer coisa que nao pareca um link devolve "".
+    """
+    if not raw or not isinstance(raw, str):
+        return ""
+    link = raw.strip()
+    if not link:
+        return ""
+    if not re.match(r"^https?://", link, re.IGNORECASE):
+        # outro esquema (mailto:, http:/x, ftp://...) nao e' link de agenda; "host:porta" passa
+        if re.match(r"^[a-z][a-z0-9+.-]*:(?!\d)", link, re.IGNORECASE):
+            return ""
+        link = "https://" + link
+    if not _LINK_RE.match(link):
+        return ""
+    netloc = link.split("://", 1)[1].split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
+    # sem usuario@ e com ponto no host (o "." do _LINK_RE pode estar so' no caminho)
+    host = netloc.split(":", 1)[0]
+    if "@" in netloc or not _HOST_RE.match(host):
+        return ""
+    return link
+
+
+def get_link_agenda(config=None, profile=None) -> str:
+    """
+    Link de agenda configurado, ja validado ("" se nao houver).
+    Ordem: variavel de ambiente LINK_AGENDA > config.json > perfil.
+    """
+    candidatos = [os.environ.get("LINK_AGENDA")]
+    for fonte in (config, profile):
+        if isinstance(fonte, dict):
+            candidatos += [fonte.get("link_agenda"), fonte.get("LINK_AGENDA")]
+    for cand in candidatos:
+        link = normalize_link_agenda(cand)
+        if link:
+            return link
+    return ""
+
+
+def _drop_agenda_sentences(text: str) -> str:
+    """Remove cada frase que contem o placeholder de agenda (link vazio)."""
+    linhas = []
+    for linha in text.split("\n"):
+        if not _AGENDA_TOKEN_RE.search(linha):
+            linhas.append(linha)
+            continue
+        partes = re.split(r"(?<=[.!?])\s+", linha)
+        mantidas = [p for p in partes if not _AGENDA_TOKEN_RE.search(p)]
+        nova = " ".join(mantidas).strip()
+        if nova:
+            linhas.append(nova)
+    texto = "\n".join(linhas)
+    return re.sub(r"\n{3,}", "\n\n", texto).strip("\n")
+
+
+def _resolve_agenda_token(text: str, raw_link) -> str:
+    """Preenche {{link_agenda}} com o link valido, ou faz a frase sumir."""
+    if not _AGENDA_TOKEN_RE.search(text):
+        return text
+    if raw_link == KEEP_AGENDA_TOKEN:
+        return _AGENDA_TOKEN_RE.sub(lambda _m: _AGENDA_SENTINEL, text)
+    link = normalize_link_agenda(raw_link)
+    if link:
+        return _AGENDA_TOKEN_RE.sub(lambda _m: link, text)
+    return _drop_agenda_sentences(text)
+
+
 def _fill_placeholders(text: str, lead_data: dict) -> str:
     """Substitui placeholders no texto com dados do lead."""
+    text = _resolve_agenda_token(text, lead_data.get("link_agenda"))
+    return _fill_basic_placeholders(text, lead_data).replace(_AGENDA_SENTINEL, KEEP_AGENDA_TOKEN)
+
+
+def _fill_basic_placeholders(text: str, lead_data: dict) -> str:
     defaults = {
         "sender_name": "Rafael",
         "agency_name": "ZX LAB",
@@ -221,13 +326,14 @@ def _fill_placeholders(text: str, lead_data: dict) -> str:
         "first_name": "",
     }
     # first_name: tenta derivar de business_name se ausente
-    data = {**defaults, **lead_data}
+    data = {**defaults, **{k: v for k, v in lead_data.items() if v is not None}}
     if not data.get("first_name"):
-        data["first_name"] = data.get("business_name", "").split()[0] if data.get("business_name") else "voce"
+        partes = str(data.get("business_name") or "").split()
+        data["first_name"] = partes[0] if partes else "voce"
 
     try:
         return text.format_map(data)
-    except KeyError:
+    except (KeyError, ValueError, IndexError):
         # Fallback seguro: substitui apenas o que conhece
         for key, val in data.items():
             text = text.replace("{" + key + "}", str(val))
@@ -314,6 +420,8 @@ def generate_templates(segment: str, profile: dict) -> dict:
         "business_name": "{business_name}",
         "first_name": "{first_name}",
         **profile,
+        # preserva {{link_agenda}} no arquivo: so' e' preenchido na hora do envio
+        "link_agenda": KEEP_AGENDA_TOKEN,
     }
 
     structure = {
@@ -336,6 +444,19 @@ def generate_templates(segment: str, profile: dict) -> dict:
 # CLI
 # ---------------------------------------------------------------------------
 
+def _configured_link_agenda() -> str:
+    """Link de agenda do aluno para o preview (vazio se ainda nao configurou)."""
+    try:
+        from lib import load_config, load_profile
+        try:
+            config = load_config()
+        except FileNotFoundError:
+            config = {}
+        return get_link_agenda(config, load_profile())
+    except Exception:
+        return get_link_agenda()
+
+
 def _cli_preview(segment: str, channel: str) -> None:
     """Exibe todos os 7 dias de uma sequencia no terminal."""
     lead_data = {
@@ -346,6 +467,7 @@ def _cli_preview(segment: str, channel: str) -> None:
         "segment": segment,
         "location": "Fortaleza",
         "price": "R$3.990",
+        "link_agenda": _configured_link_agenda(),
     }
 
     sep = "=" * 60

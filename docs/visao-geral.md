@@ -19,7 +19,10 @@ sequencias de mensagens por WhatsApp e email respeitando limites diarios.
     Copy Generator         (gera mensagem personalizada por lead)
       |
       v
-    Rate Limiter           (controla limite diario: 50 WA / 100 email)
+    Conferencia de resposta (Evolution: quem respondeu sai da sequencia)
+      |
+      v
+    Rate Limiter           (controla limite diario: 30 WA / 200 email)
       |
       v
     Dispatcher
@@ -30,12 +33,17 @@ sequencias de mensagens por WhatsApp e email respeitando limites diarios.
 
 ## Fluxo diario automatizado
 
-    06:00  LaunchAgent aciona prospecting_engine.py --search
-    06:05  Novos leads coletados e pontuados
-    06:10  Copies geradas para leads novos
-    06:15  Disparos enviados dentro do rate limit
-    06:20  Dashboard HTML atualizado
-    06:25  Log registrado em ~/.operacao-ia/logs/prospecting/
+    08:00  O agendador aciona prospecting_engine.py --daily
+           1. busca novos leads e pontua
+           2. confere na Evolution quem respondeu (marca 'respondeu', para a sequencia)
+           3. gera as copies (com {{link_agenda}} se configurado) e dispara dentro do rate limit
+           4. atualiza o dashboard HTML
+           5. registra o log em ~/.operacao-ia/logs/prospecting/
+
+Quem respondeu nunca recebe follow-up. Na duvida (Evolution fora do ar) o follow-up
+daquele lead espera a proxima rodada. Comandos manuais: --check-replies, --mark-responded.
+Link de agenda opcional: campo link_agenda (config.json ou perfil) ou variavel LINK_AGENDA;
+vazio/invalido => a frase com {{link_agenda}} some.
 
 ---
 

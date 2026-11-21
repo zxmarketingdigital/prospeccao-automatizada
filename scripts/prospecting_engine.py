@@ -8,6 +8,8 @@ Uso:
     python3 prospecting_engine.py --send
     python3 prospecting_engine.py --send --dry-run
     python3 prospecting_engine.py --mark-responded 5585999990000
+    python3 prospecting_engine.py --check-replies
+    python3 prospecting_engine.py --check-replies --dry-run
     python3 prospecting_engine.py --dashboard
     python3 prospecting_engine.py --daily
     python3 prospecting_engine.py --daily --limit 10
@@ -18,6 +20,7 @@ import json
 import logging
 import os
 import random
+import re
 import sqlite3
 import sys
 import time
@@ -40,7 +43,7 @@ from lib import (
     now_iso,
     open_in_browser,
 )
-from copy_generator import get_email_subject, get_message
+from copy_generator import get_email_subject, get_link_agenda, get_message
 
 # ---------------------------------------------------------------------------
 # Importacoes opcionais (podem nao existir ainda)
@@ -108,6 +111,13 @@ LOG = _setup_logging()
 # ---------------------------------------------------------------------------
 
 def _get_conn() -> sqlite3.Connection:
+    """Conexao com o banco de prospects, ja' migrada (status/last_sent_at)."""
+    conn = _open_conn()
+    _ensure_db(conn)
+    return conn
+
+
+def _open_conn() -> sqlite3.Connection:
     """Retorna conexao com schema canônico do apify_scraper (se disponivel)."""
     if apify_init_db is not None:
         return apify_init_db(PROSPECTS_DB_PATH)
@@ -150,18 +160,34 @@ def _get_conn() -> sqlite3.Connection:
     return conn
 
 
+# Colunas que o motor le/escreve mas que o schema canonico do apify_scraper nao cria.
+_EXTRA_COLUMNS = (
+    ("status", "TEXT DEFAULT 'novo'"),
+    ("last_sent_at", "TEXT"),
+)
+
+
 def _ensure_db(conn: sqlite3.Connection) -> None:
-    """Compatibilidade — schema ja criado em _get_conn."""
-    pass
+    """Migra bancos criados pelo apify_scraper: adiciona status e last_sent_at se faltarem."""
+    existentes = {r[1] for r in conn.execute("PRAGMA table_info(prospects)").fetchall()}
+    for nome, definicao in _EXTRA_COLUMNS:
+        if nome not in existentes:
+            conn.execute(f"ALTER TABLE prospects ADD COLUMN {nome} {definicao}")
+    conn.commit()
 
 
 def _get_pending_prospects(conn: sqlite3.Connection, limit: int):
-    """Retorna prospects pendentes de envio, priorizados por score."""
+    """
+    Retorna prospects pendentes de envio, priorizados por score.
+
+    Quem respondeu nunca entra: responded=1 OU status 'respondeu' (qualquer caixa/
+    espaco) tira o lead da fila, mesmo que so' um dos dois campos tenha sido gravado.
+    """
     return conn.execute("""
         SELECT * FROM prospects
         WHERE current_step < 7
-          AND responded = 0
-          AND (status = 'novo' OR status = 'em_sequencia')
+          AND COALESCE(responded, 0) = 0
+          AND REPLACE(LOWER(COALESCE(status, 'novo')), ' ', '_') IN ('novo', 'em_sequencia')
         ORDER BY score DESC, current_step ASC
         LIMIT ?
     """, (limit,)).fetchall()
@@ -187,14 +213,45 @@ def _advance_step(conn: sqlite3.Connection, prospect_id: int, step: int) -> None
     conn.commit()
 
 
+def _phone_variants(phone: str) -> list:
+    """
+    Formas equivalentes de um telefone para comparar com o que a Evolution devolve.
+
+    O WhatsApp as vezes entrega celular brasileiro sem o 9o digito (55 + DDD + 8
+    digitos). Devolve o numero so' com digitos e, para BR, a variante com/sem o 9.
+    """
+    digitos = re.sub(r"\D", "", phone or "")
+    if not digitos:
+        return []
+    if len(digitos) in (10, 11) and not digitos.startswith("55"):
+        digitos = "55" + digitos  # celular/fixo brasileiro gravado so com DDD + numero
+    variantes = [digitos]
+    if digitos.startswith("55"):
+        if len(digitos) == 13 and digitos[4] == "9":
+            variantes.append(digitos[:4] + digitos[5:])
+        elif len(digitos) == 12 and digitos[4] in "6789":
+            variantes.append(digitos[:4] + "9" + digitos[4:])
+    return variantes
+
+
 def _mark_responded(conn: sqlite3.Connection, phone: str) -> bool:
-    """Marca um lead como respondido pelo telefone."""
-    cur = conn.execute(
-        "UPDATE prospects SET responded = 1, responded_at = ?, status = 'Respondeu' WHERE phone = ?",
-        (now_iso(), phone),
+    """Marca um lead como respondido pelo telefone (aceita mascara e variante do 9o digito)."""
+    variantes = set(_phone_variants(phone) or [phone])
+    ids = [
+        r[0] for r in conn.execute("SELECT rowid, phone FROM prospects WHERE phone IS NOT NULL AND phone != ''")
+        if set(_phone_variants(str(r[1]))) & variantes or r[1] in variantes
+    ]
+    if not ids:
+        return False
+    marcas = ",".join("?" for _ in ids)
+    conn.execute(
+        "UPDATE prospects SET responded = 1, "
+        "responded_at = COALESCE(responded_at, ?), status = 'respondeu' "
+        f"WHERE rowid IN ({marcas})",
+        (now_iso(), *ids),
     )
     conn.commit()
-    return cur.rowcount > 0
+    return True
 
 
 def _was_sent_recently(row: sqlite3.Row) -> bool:
@@ -233,16 +290,22 @@ def _http_post(url: str, payload: dict, headers: dict) -> tuple[int, dict]:
         return 0, {"error": str(exc)}
 
 
+def _evolution_settings(config: dict) -> tuple:
+    """(base_url, instance, api_key) da Evolution — formato flat ou nested; vazio se faltar."""
+    # Suporta formato flat (evolution_api_url) e nested (evolution.url)
+    base_url = (config.get("evolution_api_url") or config.get("evolution", {}).get("url", "")).rstrip("/")
+    instance = config.get("evolution_instance") or config.get("evolution", {}).get("instance", "")
+    api_key = config.get("evolution_api_key") or config.get("evolution", {}).get("api_key", "")
+    return base_url, instance, api_key
+
+
 def _send_whatsapp(phone: str, message: str, config: dict, dry_run: bool) -> bool:
     """Envia mensagem via Evolution API."""
     if dry_run:
         LOG.info("  [DRY-RUN] WhatsApp -> %s | %d chars", mask_phone(phone), len(message))
         return True
 
-    # Suporta formato flat (evolution_api_url) e nested (evolution.url)
-    base_url = (config.get("evolution_api_url") or config.get("evolution", {}).get("url", "")).rstrip("/")
-    instance = config.get("evolution_instance") or config.get("evolution", {}).get("instance", "")
-    api_key = config.get("evolution_api_key") or config.get("evolution", {}).get("api_key", "")
+    base_url, instance, api_key = _evolution_settings(config)
 
     if not all([base_url, instance, api_key]):
         LOG.error("Configuracao Evolution API incompleta (url/instance/api_key)")
@@ -262,6 +325,154 @@ def _send_whatsapp(phone: str, message: str, config: dict, dry_run: bool) -> boo
     else:
         LOG.error("  Falha WhatsApp -> %s | status=%s | resp=%s", mask_phone(phone), status, str(resp)[:200])
         return False
+
+
+# ---------------------------------------------------------------------------
+# Deteccao de resposta do lead (WhatsApp recebido via Evolution)
+# ---------------------------------------------------------------------------
+
+REPLY_MAX_PAGES = 10     # paginas de 50 mensagens olhadas por lead (estourou = nao deu para saber)
+REPLY_PAGE_SIZE = 50
+_CLOCK_SKEW_S = 60       # tolerancia entre o relogio do motor e o do WhatsApp
+
+
+class ReplyCheckError(Exception):
+    """Nao foi possivel saber se o lead respondeu (rede, API fora do ar, resposta estranha)."""
+
+
+def _evolution_configured(config: dict) -> bool:
+    return all(_evolution_settings(config))
+
+
+def _to_epoch(valor) -> float:
+    """Converte timestamp ISO local ou epoch (int/str) em epoch segundos; 0.0 se invalido."""
+    if valor in (None, ""):
+        return 0.0
+    if isinstance(valor, dict):  # formato Long do protobuf: {"low": 1768000000, "high": 0}
+        valor = valor.get("low")
+    try:
+        return float(valor)
+    except (TypeError, ValueError):
+        pass
+    try:
+        return datetime.fromisoformat(str(valor)).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def _first_contact_epoch(row: sqlite3.Row) -> float:
+    """Instante do primeiro envio ao lead (0.0 se nunca enviamos nada)."""
+    marcas = [_to_epoch(row[_step_col(n)]) for n in range(1, 8)]
+    marcas = [m for m in marcas if m > 0]
+    return min(marcas) if marcas else 0.0
+
+
+def _extract_records(resp) -> tuple:
+    """(registros, pagina_atual, total_paginas) das formas de resposta da Evolution v2."""
+    if isinstance(resp, list):
+        return resp, 1, 1
+    if not isinstance(resp, dict):
+        raise ReplyCheckError("resposta inesperada da Evolution (nao e' JSON de mensagens)")
+    msgs = resp.get("messages", resp)
+    if isinstance(msgs, list):
+        return msgs, 1, 1
+    if isinstance(msgs, dict) and isinstance(msgs.get("records"), list):
+        try:
+            return msgs["records"], int(msgs.get("currentPage") or 1), int(msgs.get("pages") or 1)
+        except (TypeError, ValueError):
+            raise ReplyCheckError("resposta da Evolution com paginacao invalida")
+    raise ReplyCheckError("resposta inesperada da Evolution (sem lista de mensagens)")
+
+
+def _is_inbound_from(record, variantes: set, desde: float) -> bool:
+    """True se o registro e' mensagem RECEBIDA do numero, depois de `desde` (epoch)."""
+    if not isinstance(record, dict):
+        return False
+    key = record.get("key") or {}
+    if key.get("fromMe") is not False:
+        return False
+    if "@g.us" in str(key.get("remoteJid") or ""):
+        return False  # mensagem de grupo nunca e' resposta individual
+    candidatos = (key.get("remoteJid"), key.get("remoteJidAlt"), key.get("senderPn"))
+    jids = {re.sub(r"\D", "", str(c).split("@")[0]) for c in candidatos if c}
+    if not jids & variantes:
+        return False
+    ts = _to_epoch(record.get("messageTimestamp"))
+    if ts <= 0:
+        return True  # horario ilegivel: na duvida conta como resposta (parar e' mais barato que insistir)
+    return ts >= desde - _CLOCK_SKEW_S
+
+
+def lead_replied(config: dict, phone: str, since_epoch: float) -> bool:
+    """
+    True se o lead mandou alguma mensagem pelo WhatsApp depois de `since_epoch`.
+
+    Consulta a Evolution (POST /chat/findMessages). Levanta ReplyCheckError quando
+    nao da' para saber — quem chama decide; no envio, na duvida NAO se manda follow-up.
+    O filtro e' revalidado aqui (fromMe, numero, horario): se o servidor ignorar o
+    `where`, mensagens de outros chats nao viram resposta falsa.
+    """
+    base_url, instance, api_key = _evolution_settings(config)
+    variantes = set(_phone_variants(phone))
+    if not (base_url and instance and api_key):
+        raise ReplyCheckError("Evolution nao configurada")
+    if not variantes:
+        raise ReplyCheckError("telefone invalido")
+
+    url = f"{base_url}/chat/findMessages/{instance}"
+    headers = {"Content-Type": "application/json", "apikey": api_key}
+    # Uma busca por variante do numero (com/sem o 9o digito): o JID do chat pode ser qualquer uma.
+    for numero in _phone_variants(phone):
+        pagina = 1
+        while pagina <= REPLY_MAX_PAGES:
+            payload = {
+                "where": {"key": {"remoteJid": f"{numero}@s.whatsapp.net", "fromMe": False}},
+                "page": pagina,
+                "offset": REPLY_PAGE_SIZE,
+            }
+            status, resp = _http_post(url, payload, headers)
+            if status not in (200, 201):
+                raise ReplyCheckError(f"Evolution respondeu status={status}")
+            registros, atual, total = _extract_records(resp)
+            if any(_is_inbound_from(r, variantes, since_epoch) for r in registros):
+                return True
+            if not registros and atual < total:
+                raise ReplyCheckError("pagina vazia antes do fim da paginacao da Evolution")
+            if atual != pagina:
+                raise ReplyCheckError("Evolution devolveu pagina diferente da pedida")
+            if atual >= total or not registros:
+                # lista simples cheia pode ter sido cortada pelo servidor: nao da' para afirmar "nao respondeu"
+                if total <= 1 and len(registros) >= REPLY_PAGE_SIZE:
+                    raise ReplyCheckError("historico possivelmente incompleto (lista cheia sem paginacao)")
+                break
+            pagina += 1
+        else:
+            raise ReplyCheckError(f"historico maior que {REPLY_MAX_PAGES} paginas; nao deu para confirmar")
+    return False
+
+
+def _check_and_mark_reply(conn: sqlite3.Connection, row: sqlite3.Row, config: dict,
+                          dry_run: bool) -> "bool | None":
+    """
+    Confere se o lead respondeu e, se sim, marca (fora do dry-run).
+    True = respondeu · False = nao respondeu · None = nao deu para saber.
+    """
+    phone = row["phone"] or ""
+    desde = _first_contact_epoch(row)
+    try:
+        respondeu = lead_replied(config, phone, desde)
+    except ReplyCheckError as exc:
+        LOG.warning("  Nao consegui conferir resposta de %s: %s", mask_phone(phone), exc)
+        return None
+    if respondeu:
+        if dry_run:
+            LOG.info("  [DRY-RUN] %s respondeu — seria marcado como 'respondeu'.", mask_phone(phone))
+        elif _mark_responded(conn, phone):
+            LOG.info("  %s respondeu — marcado como 'respondeu', sequencia parada.", mask_phone(phone))
+        else:
+            LOG.warning("  %s respondeu, mas nao achei o lead no banco para marcar; use --mark-responded.", mask_phone(phone))
+            return None  # nao confirmado como parado: o follow-up nao sai
+    return respondeu
 
 
 def _send_email(email: str, subject: str, body: str, config: dict, dry_run: bool) -> bool:
@@ -398,6 +609,12 @@ def action_send(config: dict, dry_run: bool, limit: int) -> None:
     LOG.info("Prospects na fila: %d", len(prospects))
     sent_count = 0
     skip_count = 0
+    replied_count = 0
+    verificar_respostas = _evolution_configured(config)
+    if not verificar_respostas:
+        LOG.warning("Evolution nao configurada: nao da' para detectar respostas de leads. "
+                    "Use --mark-responded TELEFONE quando alguem responder.")
+    link_agenda = get_link_agenda(config, load_profile())
 
     for row in prospects:
         pid = row["id"]
@@ -418,6 +635,18 @@ def action_send(config: dict, dry_run: bool, limit: int) -> None:
             skip_count += 1
             continue
 
+        # Quem respondeu nunca recebe follow-up. Confere na Evolution antes de cada
+        # envio a partir do 2o passo; na duvida (API fora do ar) NAO envia.
+        if verificar_respostas and phone and current_step >= 1:
+            resultado = _check_and_mark_reply(conn, row, config, dry_run)
+            if resultado is True:
+                replied_count += 1
+                continue
+            if resultado is None:
+                LOG.warning("  Follow-up adiado: nao consegui confirmar se o lead respondeu.")
+                skip_count += 1
+                continue
+
         # Verifica rate limiter
         if not can_send(channel=channel):
             LOG.warning("  Rate limit atingido para canal '%s'. Parando.", channel)
@@ -426,12 +655,13 @@ def action_send(config: dict, dry_run: bool, limit: int) -> None:
         # Gera mensagem
         lead_data = {
             "business_name": business_name,
-            "first_name": business_name.split()[0] if business_name else "voce",
+            "first_name": (business_name.split() or ["voce"])[0],
             "segment": segment,
             "location": row["location"] or "",
             "price": row["price"] or "R$3.990",
             "sender_name": config.get("sender_name", "Rafael"),
             "agency_name": config.get("agency_name", "ZX LAB"),
+            "link_agenda": link_agenda,
         }
 
         ok = False
@@ -470,7 +700,8 @@ def action_send(config: dict, dry_run: bool, limit: int) -> None:
         time.sleep(delay)
 
     conn.close()
-    LOG.info("=== Resultado: %d enviados | %d pulados ===", sent_count, skip_count)
+    LOG.info("=== Resultado: %d enviados | %d pulados | %d responderam (sequencia parada) ===",
+             sent_count, skip_count, replied_count)
 
 
 # ---------------------------------------------------------------------------
@@ -532,6 +763,7 @@ const STATUS_KEY = 'prospecting_status';
 const STATUS_OPTIONS = ['Novo','Em Sequencia','Respondeu','Sem Interesse','Convertido'];
 function loadStatuses(){try{return JSON.parse(localStorage.getItem(STATUS_KEY)||'{}');}catch(e){return{};}}
 function saveStatus(id,value){const all=loadStatuses();all[id]=value;localStorage.setItem(STATUS_KEY,JSON.stringify(all));}
+function esc(x){return String(x==null?'':x).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
 function maskPhone(p){if(!p)return'-';const s=String(p);return s.length>=10?s.slice(0,4)+'***'+s.slice(-3):s;}
 function scoreClass(s){return s>=7?'high':s>=4?'mid':'low';}
 function tempBadge(t){const v=(t||'').toLowerCase();if(v==='quente')return'<span class="temp-quente">Quente</span>';if(v==='morno')return'<span class="temp-morno">Morno</span>';return'<span class="temp-frio">Frio</span>';}
@@ -550,7 +782,7 @@ function tempBadge(t){const v=(t||'').toLowerCase();if(v==='quente')return'<span
     const step=lead.current_step||0;
     const opts=STATUS_OPTIONS.map(o=>`<option value="${o}"${o===cur?' selected':''}>${o}</option>`).join('');
     const tr=document.createElement('tr');
-    tr.innerHTML=`<td>${idx+1}</td><td style="font-weight:600">${lead.business_name||'-'}</td><td><span class="seg">${lead.segment||'-'}</span></td><td>${maskPhone(lead.phone)}</td><td style="color:var(--muted)">${lead.email||'-'}</td><td><span class="score ${scoreClass(lead.score||0)}">${lead.score||0}</span></td><td>${tempBadge(lead.temperature)}</td><td style="color:var(--muted);font-size:12px">${lead.potential||'-'}</td><td><span class="step-badge">${step}/7</span></td><td><select class="status-select" onchange="saveStatus('${id}',this.value)">${opts}</select></td>`;
+    tr.innerHTML=`<td>${idx+1}</td><td style="font-weight:600">${esc(lead.business_name||'-')}</td><td><span class="seg">${esc(lead.segment||'-')}</span></td><td>${esc(maskPhone(lead.phone))}</td><td style="color:var(--muted)">${esc(lead.email||'-')}</td><td><span class="score ${scoreClass(lead.score||0)}">${lead.score||0}</span></td><td>${tempBadge(lead.temperature)}</td><td style="color:var(--muted);font-size:12px">${esc(lead.potential||'-')}</td><td><span class="step-badge">${step}/7</span></td><td><select class="status-select" onchange="saveStatus(${esc(JSON.stringify(String(id)))},this.value)">${opts}</select></td>`;
     tbody.appendChild(tr);
   });
   document.getElementById('c-total').textContent=sorted.length;
@@ -594,11 +826,15 @@ def action_dashboard(config: dict) -> None:
     leads = []
     for row in rows:
         last_sent = row["last_sent_at"] or ""
-        status = row["status"] or "novo"
+        # Rotulos iguais aos do painel (STATUS_OPTIONS), senao o contador "Responderam" fica em 0
         if row["responded"]:
-            status = "respondeu"
+            status = "Respondeu"
         elif row["current_step"] >= 7:
             status = "sequencia_concluida"
+        elif row["current_step"] >= 1:
+            status = "Em Sequencia"
+        else:
+            status = "Novo"
 
         leads.append({
             "business_name": row["business_name"],
@@ -638,6 +874,43 @@ def action_dashboard(config: dict) -> None:
     open_in_browser(DASHBOARD_HTML_PATH)
 
 
+def action_check_replies(config: dict, dry_run: bool = False) -> int:
+    """
+    Varre os leads ja' contatados, marca quem respondeu e para a sequencia deles.
+    Devolve quantos respondedores novos achou.
+    """
+    mode = "[DRY-RUN] " if dry_run else ""
+    LOG.info("=== %sCONFERIR RESPOSTAS DOS LEADS ===", mode)
+
+    if not _evolution_configured(config):
+        LOG.warning("Evolution nao configurada: nao da' para detectar respostas. "
+                    "Use --mark-responded TELEFONE quando alguem responder.")
+        return 0
+
+    conn = _get_conn()
+    _ensure_db(conn)
+    candidatos = conn.execute("""
+        SELECT * FROM prospects
+        WHERE current_step >= 1
+          AND COALESCE(responded, 0) = 0
+          AND COALESCE(phone, '') != ''
+        ORDER BY current_step DESC, score DESC
+    """).fetchall()
+
+    novos = nao_deu = 0
+    for row in candidatos:
+        resultado = _check_and_mark_reply(conn, row, config, dry_run)
+        if resultado is True:
+            novos += 1
+        elif resultado is None:
+            nao_deu += 1
+    conn.close()
+
+    LOG.info("=== Respostas: %d novos respondedores | %d conferidos | %d sem conferir ===",
+             novos, len(candidatos), nao_deu)
+    return novos
+
+
 def action_mark_responded(phone: str) -> None:
     """Marca um lead como respondido pelo numero de telefone."""
     LOG.info("=== MARCAR COMO RESPONDIDO ===")
@@ -660,6 +933,7 @@ def action_daily(config: dict, dry_run: bool, limit: int) -> None:
     LOG.info("Inicio: %s | limit=%d | dry_run=%s", now_iso(), limit, dry_run)
 
     action_search(config, limit)
+    action_check_replies(config, dry_run)
     action_send(config, dry_run, limit)
     action_dashboard(config)
 
@@ -698,6 +972,12 @@ def main() -> None:
         help="Marca um lead como respondido pelo telefone",
     )
     group.add_argument(
+        "--check-replies",
+        action="store_true",
+        dest="check_replies",
+        help="Confere na Evolution quem respondeu e para a sequencia desses leads",
+    )
+    group.add_argument(
         "--daily",
         action="store_true",
         help="Rotina completa: busca + envio + dashboard",
@@ -707,7 +987,7 @@ def main() -> None:
         "--dry-run",
         action="store_true",
         default=False,
-        help="Simula sem enviar mensagens reais",
+        help="Simula sem enviar mensagens reais nem gravar respostas",
     )
     parser.add_argument(
         "--limit",
@@ -742,6 +1022,9 @@ def main() -> None:
 
     elif args.mark_responded:
         action_mark_responded(args.mark_responded)
+
+    elif args.check_replies:
+        action_check_replies(config, args.dry_run)
 
     elif args.daily:
         action_daily(config, args.dry_run, args.limit)

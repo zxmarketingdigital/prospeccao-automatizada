@@ -21,7 +21,7 @@
 
 ---
 
-# Prospeccao Automatizada com Claude Code
+# Prospeccao Automatizada com Claude Code e Codex
 
 ## REGRAS DE COMPORTAMENTO (leia antes de tudo)
 
@@ -96,7 +96,7 @@ Pode rodar de novo quando quiser mudar de nicho ou cidade.
 Execute: `python3 setup/setup_profile.py`
 
 O script vai:
-- Fazer 10 perguntas sobre o perfil de prospeccao
+- Fazer 10 perguntas sobre o perfil de prospeccao, mais uma opcional: o **link da agenda** do aluno (Google Calendar, Cal.com...). Pode ficar em branco: as mensagens seguem sem o convite para marcar horario, nunca com link quebrado
 - Salvar em `~/.operacao-ia/config/prospecting_profile.json`
 - Mostrar resumo visual para confirmar
 
@@ -229,6 +229,8 @@ Para cada segmento ({segmentos}), foram geradas:
 
 Pronto para a Etapa 5?"
 
+**Link de agenda nas mensagens:** os textos podem usar o marcador `{{link_agenda}}`. Quando o aluno configurou um link valido (campo `link_agenda` do `config.json` ou da Etapa 1, ou a variavel de ambiente `LINK_AGENDA`), o marcador vira o link. Quando esta vazio ou invalido, a frase inteira que o contem some. Em um template proprio, ponha o link no fim de uma frase so dele.
+
 ---
 
 ## Etapa 5 — Dashboard de Prospeccao
@@ -276,7 +278,7 @@ Pronto para a Etapa 6?"
 O coracao da prospeccao — decide quando e para quem enviar cada mensagem, respeitando os limites.
 
 ### Para que serve
-Todo dia de manha, verifica quem precisa receber mensagem, respeita 30 WhatsApp e 200 email por dia, e dispara sozinho.
+Todo dia de manha, verifica quem precisa receber mensagem, respeita 30 WhatsApp e 200 email por dia, e dispara sozinho. Antes de cada follow-up confere na Evolution se o lead respondeu: quem respondeu no WhatsApp e marcado como `respondeu` e nao recebe mais nada (resposta por e-mail, ou de contato escondido atras de identificador sem telefone, o aluno marca com `--mark-responded`).
 
 ### Como voce vai usar no dia-a-dia
 Automatico. So verifica o dashboard para ver resultados.
@@ -297,11 +299,15 @@ Apos o script:
 "Motor de campanhas instalado!
 
 Comandos disponiveis:
---search    buscar novos leads
---send      executar disparos
---dry-run   simular sem enviar
---dashboard regenerar dashboard
---daily     busca + disparo (para automacao)
+--search          buscar novos leads
+--send            executar disparos
+--send --dry-run  simular sem enviar
+--check-replies   conferir quem respondeu e parar a sequencia deles (--dry-run so mostra)
+--mark-responded TELEFONE  marcar um lead como respondeu na mao
+--dashboard       regenerar dashboard
+--daily           busca + respostas + disparo + dashboard (para automacao)
+
+Se a Evolution estiver fora do ar na hora, o follow-up daquele lead espera a proxima rodada (na duvida, nao envia).
 
 Pronto para a Etapa 7?"
 
@@ -337,8 +343,9 @@ Apos o script:
 
 Toda manha as 8h, o sistema vai:
 1. Buscar novos leads no APIFY
-2. Atualizar o dashboard
-3. Disparar mensagens do dia
+2. Conferir quem respondeu e tirar da sequencia
+3. Atualizar o dashboard
+4. Disparar mensagens do dia
 
 Novas skills instaladas:
 /prospectar            buscar e disparar agora
