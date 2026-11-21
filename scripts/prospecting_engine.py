@@ -626,7 +626,7 @@ def action_send(config: dict, dry_run: bool, limit: int) -> None:
         segment = row["segment"] or "geral"
         current_step = row["current_step"]
         next_step = current_step + 1
-        channel = row["channel"] or "whatsapp"
+        channel = str(row["channel"] or "whatsapp").strip().lower() or "whatsapp"
 
         LOG.info("--- Lead: %s | Step %d->%d | Canal: %s ---",
                  business_name, current_step, next_step, channel)
