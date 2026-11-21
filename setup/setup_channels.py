@@ -103,7 +103,7 @@ def _detect_instance(instances_body):
 
     if not names:
         print("  Nao foi possivel detectar instancias automaticamente.")
-        return ask("  Nome da instancia Evolution API (ex: andressa)").strip()
+        return ask("  Nome da instancia Evolution API (ex: minha-instancia)").strip()
 
     if len(names) == 1:
         print(f"  Instancia detectada automaticamente: {names[0]}")
