@@ -637,7 +637,8 @@ def action_send(config: dict, dry_run: bool, limit: int) -> None:
 
         # Quem respondeu nunca recebe follow-up. Confere na Evolution antes de cada
         # envio a partir do 2o passo; na duvida (API fora do ar) NAO envia.
-        if verificar_respostas and phone and current_step >= 1:
+        # Telefone sem nenhum digito (ex.: 'N/A') nao tem chat para conferir: nao trava a fila.
+        if verificar_respostas and _phone_variants(phone) and current_step >= 1:
             resultado = _check_and_mark_reply(conn, row, config, dry_run)
             if resultado is True:
                 replied_count += 1
@@ -675,8 +676,9 @@ def action_send(config: dict, dry_run: bool, limit: int) -> None:
             body = get_message(segment, next_step, "email", lead_data)
             ok = _send_email(email, subject, body, config, dry_run)
 
-        elif phone:
-            # Fallback para WhatsApp se canal indefinido mas ha telefone
+        elif phone and channel != "email":
+            # Fallback para WhatsApp se canal indefinido mas ha telefone.
+            # Lead marcado como e-mail sem e-mail NAO ganha mensagem fria de WhatsApp.
             message = get_message(segment, next_step, "whatsapp", lead_data)
             ok = _send_whatsapp(phone, message, config, dry_run)
 
@@ -932,7 +934,10 @@ def action_daily(config: dict, dry_run: bool, limit: int) -> None:
     LOG.info("======= ROTINA DIARIA =======")
     LOG.info("Inicio: %s | limit=%d | dry_run=%s", now_iso(), limit, dry_run)
 
-    action_search(config, limit)
+    if dry_run:
+        LOG.info("[DRY-RUN] Busca de leads nao executada (gastaria creditos do APIFY e gravaria leads).")
+    else:
+        action_search(config, limit)
     action_check_replies(config, dry_run)
     action_send(config, dry_run, limit)
     action_dashboard(config)
@@ -998,6 +1003,10 @@ def main() -> None:
     )
 
     args = parser.parse_args()
+
+    if args.dry_run and (args.search or args.dashboard or args.mark_responded):
+        parser.error("--dry-run so vale com --send, --check-replies ou --daily "
+                     "(com --search, --dashboard e --mark-responded ele seria ignorado e a acao rodaria de verdade)")
 
     # Garante estrutura de diretorios
     ensure_structure()

@@ -40,6 +40,9 @@ def check(nome, condicao, detalhe=""):
     print(f"  {marca} {nome}{(' — ' + detalhe) if detalhe else ''}")
     if not condicao:
         falhas.append(nome)
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            # sob pytest, verificacao que falha tem que reprovar o teste (senao a suite fica cega)
+            raise AssertionError(f"{nome} {detalhe}".strip())
 
 
 # ---------------------------------------------------------------------------
@@ -388,6 +391,35 @@ def test_b1_banco_criado_pelo_scraper_e_migrado():
     check("lead 'Em Sequencia' recebe o passo seguinte", len(rede.enviados) == 1)
 
 
+def test_b1_revisao_fila_canal_email_e_dry_run():
+    print("\nB1 — telefone sem digitos nao trava a fila, canal e-mail nao cai no WhatsApp, --dry-run honesto:")
+    eng, rede = _novo_motor()
+    _limpar_banco(eng)
+    _inserir(eng, "Lixo SA", "N/A", email="a@b.com", channel="email")
+    _inserir(eng, "Valido SA", "5585999990021")
+    _calado(eng.action_send, {**EVO_CFG, "resend_api_key": "re_teste"}, False, 20)
+    check("lead com telefone 'N/A' nao e' consultado nem trava os outros",
+          "N/A" not in rede.consultas and "5585999990021" in [n for n, _t in rede.enviados])
+    check("lead com telefone lixo e e-mail segue por e-mail", len(rede.emails) == 1)
+
+    eng, rede = _novo_motor()
+    _limpar_banco(eng)
+    _inserir(eng, "SoEmail SA", "5585999990022", email="", channel="email")
+    _calado(eng.action_send, EVO_CFG, False, 20)
+    check("canal e-mail sem e-mail NAO vira mensagem fria de WhatsApp", rede.enviados == [])
+    check("step nao avancou", _linha(eng, "5585999990022")["current_step"] == 1)
+
+    eng, rede = _novo_motor()
+    chamadas = []
+    eng.action_search = lambda *_a, **_k: chamadas.append("search")
+    _calado(eng.action_daily, EVO_CFG, True, 20)
+    check("--daily --dry-run nao roda a busca (Apify/gravacao)", chamadas == [])
+    for flags in (["--search", "--dry-run"], ["--mark-responded", "5585999990001", "--dry-run"], ["--dashboard", "--dry-run"]):
+        proc = subprocess.run([sys.executable, str(REPO / "scripts" / "prospecting_engine.py"), *flags],
+                              capture_output=True, text=True, env={**os.environ, "HOME": _HOME, "USERPROFILE": _HOME})
+        check(f"{' '.join(flags[:1])} com --dry-run e' recusado", proc.returncode == 2 and "--dry-run" in proc.stderr)
+
+
 def test_b1_cli():
     print("\nB1 — linha de comando:")
     proc = subprocess.run([sys.executable, str(REPO / "scripts" / "prospecting_engine.py"), "--help"],
@@ -539,6 +571,7 @@ def main():
                test_b1_variante_do_nono_digito,
                test_b1_marcar_manual_e_dashboard,
                test_b1_banco_criado_pelo_scraper_e_migrado,
+               test_b1_revisao_fila_canal_email_e_dry_run,
                test_b1_cli,
                test_b2_normalizacao,
                test_b2_templates_padrao,
