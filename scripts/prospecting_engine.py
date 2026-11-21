@@ -223,8 +223,10 @@ def _phone_variants(phone: str) -> list:
     digitos = re.sub(r"\D", "", phone or "")
     if not digitos:
         return []
-    if len(digitos) in (10, 11) and not digitos.startswith("55"):
-        digitos = "55" + digitos  # celular/fixo brasileiro gravado so com DDD + numero
+    if len(digitos) in (10, 11):
+        # Celular/fixo brasileiro gravado so com DDD + numero. Sem ambiguidade: com DDI o
+        # numero tem 12 ou 13 digitos, entao 10/11 digitos iniciados em 55 sao do DDD 55 (RS).
+        digitos = "55" + digitos
     variantes = [digitos]
     if digitos.startswith("55"):
         if len(digitos) == 13 and digitos[4] == "9":

@@ -420,6 +420,20 @@ def test_b1_revisao_fila_canal_email_e_dry_run():
         check(f"{' '.join(flags[:1])} com --dry-run e' recusado", proc.returncode == 2 and "--dry-run" in proc.stderr)
 
 
+def test_b1_ddd_55_sem_ddi():
+    print("\nB1 — numero do DDD 55 (RS) gravado sem DDI:")
+    eng, rede = _novo_motor()
+    check("11 digitos com DDD 55 ganham o DDI", "5555999887766" in eng._phone_variants("(55) 99988-7766"))
+    check("10 digitos com DDD 55 ganham o DDI", "555532221100" in eng._phone_variants("55 3222-1100"))
+    check("numero com DDI continua igual", eng._phone_variants("5585999990000")[0] == "5585999990000")
+    check("12 digitos iniciados em 55 nao ganham DDI duplo", all(not v.startswith("5555") for v in eng._phone_variants("558588887777")))
+    _limpar_banco(eng)
+    _inserir(eng, "RS SA", "55999887766")
+    rede.respostas = {"5555999887766": [_msg("5555999887766", dias_atras=1)]}
+    novos = _calado(eng.action_check_replies, EVO_CFG, False)
+    check("resposta de lead do DDD 55 sem DDI e' detectada", novos == 1 and _linha(eng, "55999887766")["responded"] == 1)
+
+
 def test_b1_cli():
     print("\nB1 — linha de comando:")
     proc = subprocess.run([sys.executable, str(REPO / "scripts" / "prospecting_engine.py"), "--help"],
@@ -572,6 +586,7 @@ def main():
                test_b1_marcar_manual_e_dashboard,
                test_b1_banco_criado_pelo_scraper_e_migrado,
                test_b1_revisao_fila_canal_email_e_dry_run,
+               test_b1_ddd_55_sem_ddi,
                test_b1_cli,
                test_b2_normalizacao,
                test_b2_templates_padrao,
