@@ -293,7 +293,7 @@ def test_b1_duvida_por_falha_de_transporte_paginacao_e_grupo():
     rede.find_handler = lambda p: (200, {"messages": {"total": 1, "pages": 1, "currentPage": 1,
                                                        "records": [_msg("5585999990013", dias_atras=1)]}}) \
         if "5585999990013" in p["where"]["key"]["remoteJid"] else (200, {"messages": {"records": []}})
-    _calado(eng.action_send, {**EVO_CFG, "resend_api_key": "re_teste"}, False, 20)
+    _calado(eng.action_send, {**EVO_CFG, "resend_api_key": "example-resend-key"}, False, 20)
     check("canal e-mail com telefone: quem respondeu no WhatsApp nao recebe e-mail",
           rede.emails == [] and _linha(eng, "5585999990013")["responded"] == 1)
 
@@ -397,7 +397,7 @@ def test_b1_revisao_fila_canal_email_e_dry_run():
     _limpar_banco(eng)
     _inserir(eng, "Lixo SA", "N/A", email="a@b.com", channel="email")
     _inserir(eng, "Valido SA", "5585999990021")
-    _calado(eng.action_send, {**EVO_CFG, "resend_api_key": "re_teste"}, False, 20)
+    _calado(eng.action_send, {**EVO_CFG, "resend_api_key": "example-resend-key"}, False, 20)
     check("lead com telefone 'N/A' nao e' consultado nem trava os outros",
           "N/A" not in rede.consultas and "5585999990021" in [n for n, _t in rede.enviados])
     check("lead com telefone lixo e e-mail segue por e-mail", len(rede.emails) == 1)

@@ -28,6 +28,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Optional
 
 # Importa utilitarios compartilhados
 sys.path.insert(0, str(Path(__file__).parent))
@@ -454,7 +455,7 @@ def lead_replied(config: dict, phone: str, since_epoch: float) -> bool:
 
 
 def _check_and_mark_reply(conn: sqlite3.Connection, row: sqlite3.Row, config: dict,
-                          dry_run: bool) -> "bool | None":
+                          dry_run: bool) -> Optional[bool]:
     """
     Confere se o lead respondeu e, se sim, marca (fora do dry-run).
     True = respondeu · False = nao respondeu · None = nao deu para saber.

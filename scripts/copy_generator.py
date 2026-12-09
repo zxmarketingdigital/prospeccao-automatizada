@@ -233,7 +233,7 @@ _HOST_RE = re.compile(r"^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$", re.I
 
 # Valor especial de lead_data["link_agenda"]: mantem o placeholder no texto
 # (usado ao GERAR templates em disco, para preencher so' na hora do envio).
-KEEP_AGENDA_TOKEN = "{{link_agenda}}"
+KEEP_AGENDA_MARKER = "{{link_agenda}}"
 _AGENDA_SENTINEL = "\x00LINK_AGENDA\x00"
 
 
@@ -301,7 +301,7 @@ def _resolve_agenda_token(text: str, raw_link) -> str:
     """Preenche {{link_agenda}} com o link valido, ou faz a frase sumir."""
     if not _AGENDA_TOKEN_RE.search(text):
         return text
-    if raw_link == KEEP_AGENDA_TOKEN:
+    if raw_link == KEEP_AGENDA_MARKER:
         return _AGENDA_TOKEN_RE.sub(lambda _m: _AGENDA_SENTINEL, text)
     link = normalize_link_agenda(raw_link)
     if link:
@@ -312,7 +312,7 @@ def _resolve_agenda_token(text: str, raw_link) -> str:
 def _fill_placeholders(text: str, lead_data: dict) -> str:
     """Substitui placeholders no texto com dados do lead."""
     text = _resolve_agenda_token(text, lead_data.get("link_agenda"))
-    return _fill_basic_placeholders(text, lead_data).replace(_AGENDA_SENTINEL, KEEP_AGENDA_TOKEN)
+    return _fill_basic_placeholders(text, lead_data).replace(_AGENDA_SENTINEL, KEEP_AGENDA_MARKER)
 
 
 def _fill_basic_placeholders(text: str, lead_data: dict) -> str:
@@ -421,7 +421,7 @@ def generate_templates(segment: str, profile: dict) -> dict:
         "first_name": "{first_name}",
         **profile,
         # preserva {{link_agenda}} no arquivo: so' e' preenchido na hora do envio
-        "link_agenda": KEEP_AGENDA_TOKEN,
+        "link_agenda": KEEP_AGENDA_MARKER,
     }
 
     structure = {
