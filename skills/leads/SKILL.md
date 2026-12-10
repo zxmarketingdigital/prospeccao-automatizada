@@ -1,6 +1,6 @@
 ---
 name: leads
-description: "Abre dashboard de prospeccao no browser. Use quando o aluno digitar /leads"
+description: "Atualiza e abre o dashboard de prospeccao no browser. Use quando o aluno digitar /leads"
 model: haiku
 effort: low
 ---
@@ -12,7 +12,11 @@ Regenera o dashboard de prospeccao com dados atualizados e abre no browser.
 ## Execucao
 
 ```bash
+# macOS / Linux
 python3 ~/.operacao-ia/scripts/prospecting_engine.py --dashboard
+
+# Windows (Git Bash)
+PYTHONUTF8=1 python ~/.operacao-ia/scripts/prospecting_engine.py --dashboard
 ```
 
 O dashboard sera aberto automaticamente no browser padrao apos a atualizacao.
@@ -31,7 +35,7 @@ O dashboard sera aberto automaticamente no browser padrao apos a atualizacao.
 
 ## Observacoes
 
-- O dashboard e atualizado automaticamente a cada 30 minutos pela automacao diaria
+- A automacao regenera o dashboard a cada 30 minutos, sem abrir o navegador
 - Use `/leads` para forcar uma atualizacao imediata
 - A automacao diaria ja confere sozinha quem respondeu no WhatsApp. Para conferir agora:
   `python3 ~/.operacao-ia/scripts/prospecting_engine.py --check-replies`

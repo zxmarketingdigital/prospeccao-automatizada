@@ -11,16 +11,28 @@ Executa busca de novos leads via APIFY e dispara mensagens (WhatsApp + Email).
 
 ## Execucao
 
+Use o Python do sistema: `python` no Windows, `python3` no macOS/Linux.
+No Windows, defina `PYTHONUTF8=1` para evitar erro de acentuacao no console.
+
 Rode os dois, nesta ordem (o motor nao aceita as duas flags juntas):
 
 ```bash
-python3 ~/.operacao-ia/scripts/prospecting_engine.py --search --limit 20
-python3 ~/.operacao-ia/scripts/prospecting_engine.py --send --limit 20
+# macOS / Linux
+python3 ~/.operacao-ia/scripts/prospecting_engine.py --search
+python3 ~/.operacao-ia/scripts/prospecting_engine.py --send
+
+# Windows (Git Bash)
+PYTHONUTF8=1 python ~/.operacao-ia/scripts/prospecting_engine.py --search
+PYTHONUTF8=1 python ~/.operacao-ia/scripts/prospecting_engine.py --send
 ```
+
+Sem `--limit`, usa a quantidade de leads por rodada definida no perfil
+(`leads_per_batch` em `~/.operacao-ia/config/prospecting_profile.json`), dividida entre
+os segmentos do perfil.
 
 ## O que acontece
 
-1. APIFY busca leads qualificados no mercado (limite: 20 por execucao)
+1. APIFY busca leads de cada segmento do perfil e descarta os de fora do estado (quantidade: `leads_per_batch` do perfil)
 2. Copy personalizada e gerada para cada lead (com o link da agenda, se estiver configurado)
 3. Mensagens enviadas via WhatsApp e Email com rate limiter ativo
 4. Resultados registrados no banco de dados (prospects.db)

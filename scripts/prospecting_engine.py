@@ -347,6 +347,11 @@ def _evolution_configured(config: dict) -> bool:
     return all(_evolution_settings(config))
 
 
+def _resend_api_key(config: dict) -> str:
+    """Chave da Resend — formato flat (resend_api_key) ou nested (resend.api_key); vazio se faltar."""
+    return config.get("resend_api_key") or config.get("resend", {}).get("api_key", "")
+
+
 def _to_epoch(valor) -> float:
     """Converte timestamp ISO local ou epoch (int/str) em epoch segundos; 0.0 se invalido."""
     if valor in (None, ""):
@@ -485,7 +490,7 @@ def _send_email(email: str, subject: str, body: str, config: dict, dry_run: bool
         return True
 
     # Suporta formato flat (resend_api_key) e nested (resend.api_key)
-    api_key = config.get("resend_api_key") or config.get("resend", {}).get("api_key", "")
+    api_key = _resend_api_key(config)
     # Fallback = remetente de teste da Resend (unico from liberado SEM verificar dominio).
     # NUNCA usar um dominio de terceiros aqui: a Resend rejeita com 403 se o dominio
     # nao estiver verificado na conta do proprio aluno.
@@ -541,57 +546,23 @@ def action_search(config: dict, limit: int) -> None:
         LOG.warning("apify_scraper.py nao encontrado. Pulando busca.")
         return
 
-    try:
-        leads = apify_run_search(config=config, limit=limit)
-    except Exception as exc:
-        LOG.error("Erro ao executar busca Apify: %s", exc)
-        return
+    # Busca TODOS os segmentos do perfil, dividindo o limite entre eles.
+    # run_search ja' pontua, deduplica e grava no banco; aqui so' somamos.
+    profile = load_profile()
+    segments = profile.get("target_segments") or [profile.get("default_segment", "")]
+    segments = [s for s in segments if s] or [""]
+    per_segment = max(1, -(-limit // len(segments)))  # divisao arredondada para cima
 
-    if not leads:
+    inserted = 0
+    for segment in segments:
+        try:
+            inserted += int(apify_run_search(config=config, limit=per_segment, segment=segment) or 0)
+        except Exception as exc:
+            LOG.error("Erro ao executar busca Apify (%s): %s", segment or "padrao", exc)
+
+    if not inserted:
         LOG.info("Nenhum lead novo encontrado.")
         return
-
-    conn = _get_conn()
-    _ensure_db(conn)
-    inserted = 0
-
-    for lead in leads:
-        phone = lead.get("phone", "")
-        email = lead.get("email", "")
-        business_name = lead.get("business_name", "Desconhecido")
-
-        # Evita duplicatas por telefone
-        if phone:
-            exists = conn.execute(
-                "SELECT id FROM prospects WHERE phone = ?", (phone,)
-            ).fetchone()
-            if exists:
-                LOG.debug("  Lead ja existe: %s (%s)", business_name, mask_phone(phone))
-                continue
-
-        conn.execute("""
-            INSERT INTO prospects
-                (business_name, phone, email, segment, location, score,
-                 temperature, potential, price, created_at, channel, source)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (
-            business_name,
-            phone,
-            email,
-            lead.get("segment", ""),
-            lead.get("location", ""),
-            float(lead.get("score", 5.0)),
-            lead.get("temperature", "frio"),
-            lead.get("potential", ""),
-            lead.get("price", "R$3.990"),
-            now_iso(),
-            lead.get("channel", "whatsapp"),
-            "apify",
-        ))
-        inserted += 1
-
-    conn.commit()
-    conn.close()
     LOG.info("Busca concluida: %d leads inseridos.", inserted)
 
 
@@ -599,6 +570,11 @@ def action_send(config: dict, dry_run: bool, limit: int) -> None:
     """Executa os disparos da fila de prospects."""
     mode = "[DRY-RUN] " if dry_run else ""
     LOG.info("=== %sENVIO DE MENSAGENS ===", mode)
+
+    # Sem nenhum canal configurado cada lead falharia e ainda dormiria 60-120s: retorna cedo
+    if not dry_run and not (_evolution_configured(config) or _resend_api_key(config)):
+        LOG.info("Nenhum canal configurado (WhatsApp/Evolution ou Email) - envio pulado. Leads ficam na fila.")
+        return
 
     conn = _get_conn()
     _ensure_db(conn)
@@ -617,7 +593,11 @@ def action_send(config: dict, dry_run: bool, limit: int) -> None:
     if not verificar_respostas:
         LOG.warning("Evolution nao configurada: nao da' para detectar respostas de leads. "
                     "Use --mark-responded TELEFONE quando alguem responder.")
-    link_agenda = get_link_agenda(config, load_profile())
+    try:
+        _profile = load_profile()
+    except Exception:
+        _profile = {}
+    link_agenda = get_link_agenda(config, _profile)
 
     for row in prospects:
         pid = row["id"]
@@ -662,9 +642,9 @@ def action_send(config: dict, dry_run: bool, limit: int) -> None:
             "first_name": (business_name.split() or ["voce"])[0],
             "segment": segment,
             "location": row["location"] or "",
-            "price": row["price"] or "R$3.990",
-            "sender_name": config.get("sender_name", "Rafael"),
-            "agency_name": config.get("agency_name", "ZX LAB"),
+            "price": row["price"] or _profile.get("price_range") or "",
+            "sender_name": config.get("sender_name") or _profile.get("sender_name", ""),
+            "agency_name": config.get("agency_name") or _profile.get("agency_name", ""),
             "link_agenda": link_agenda,
         }
 
@@ -699,10 +679,11 @@ def action_send(config: dict, dry_run: bool, limit: int) -> None:
         else:
             LOG.error("  Falha no envio. Step nao incrementado.")
 
-        # Delay aleatorio entre envios
-        delay = get_delay(channel=channel)
-        LOG.debug("  Aguardando %.1fs antes do proximo envio...", delay)
-        time.sleep(delay)
+        # Delay aleatorio entre envios reais (anti-bloqueio); nao espera apos falha/simulacao
+        if ok and not dry_run:
+            delay = get_delay(channel=channel)
+            LOG.debug("  Aguardando %.1fs antes do proximo envio...", delay)
+            time.sleep(delay)
 
     conn.close()
     LOG.info("=== Resultado: %d enviados | %d pulados | %d responderam (sequencia parada) ===",
@@ -765,7 +746,7 @@ select.status-select{background:var(--bg3);color:var(--text);border:1px solid va
 <script>
 const LEADS_DATA = __LEADS_JSON__;
 const STATUS_KEY = 'prospecting_status';
-const STATUS_OPTIONS = ['Novo','Em Sequencia','Respondeu','Sem Interesse','Convertido'];
+const STATUS_OPTIONS = ['Novo','Em Sequencia','Respondeu','Sequencia Concluida','Sem Interesse','Convertido'];
 function loadStatuses(){try{return JSON.parse(localStorage.getItem(STATUS_KEY)||'{}');}catch(e){return{};}}
 function saveStatus(id,value){const all=loadStatuses();all[id]=value;localStorage.setItem(STATUS_KEY,JSON.stringify(all));}
 function esc(x){return String(x==null?'':x).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
@@ -819,7 +800,7 @@ def _build_dashboard_html(agency_name: str, leads_data: list) -> str:
     return html
 
 
-def action_dashboard(config: dict) -> None:
+def action_dashboard(config: dict, open_browser: bool = True) -> None:
     """Gera leads.json e HTML com dados embutidos inline; abre no browser."""
     LOG.info("=== GERANDO DASHBOARD ===")
 
@@ -831,15 +812,16 @@ def action_dashboard(config: dict) -> None:
     leads = []
     for row in rows:
         last_sent = row["last_sent_at"] or ""
-        # Rotulos iguais aos do painel (STATUS_OPTIONS), senao o contador "Responderam" fica em 0
+        # Nomes iguais as opcoes do dashboard (STATUS_OPTIONS), senao o select nao marca nada
+        status = row["status"] or "Novo"
         if row["responded"]:
             status = "Respondeu"
-        elif row["current_step"] >= 7:
-            status = "sequencia_concluida"
-        elif row["current_step"] >= 1:
-            status = "Em Sequencia"
-        else:
+        elif (row["current_step"] or 0) >= 7:
+            status = "Sequencia Concluida"
+        elif status.lower() in ("novo",):
             status = "Novo"
+        elif status.lower().replace("_", " ") == "em sequencia":
+            status = "Em Sequencia"
 
         leads.append({
             "business_name": row["business_name"],
@@ -875,8 +857,9 @@ def action_dashboard(config: dict) -> None:
     _chmod_owner_only(DASHBOARD_HTML_PATH)
     LOG.info("Dashboard HTML regenerado: %d leads embutidos | %s", len(leads), DASHBOARD_HTML_PATH)
 
-    LOG.info("Abrindo dashboard no browser: %s", DASHBOARD_HTML_PATH)
-    open_in_browser(DASHBOARD_HTML_PATH)
+    if open_browser:
+        LOG.info("Abrindo dashboard no browser: %s", DASHBOARD_HTML_PATH)
+        open_in_browser(DASHBOARD_HTML_PATH)
 
 
 def action_check_replies(config: dict, dry_run: bool = False) -> int:
@@ -932,18 +915,27 @@ def action_mark_responded(phone: str) -> None:
         print(f"Aviso: nenhum lead encontrado com o telefone {phone}")
 
 
-def action_daily(config: dict, dry_run: bool, limit: int) -> None:
+def action_daily(config: dict, dry_run: bool, limit: int, open_browser: bool = True) -> None:
     """Rotina diaria: busca + envio + dashboard."""
     LOG.info("======= ROTINA DIARIA =======")
     LOG.info("Inicio: %s | limit=%d | dry_run=%s", now_iso(), limit, dry_run)
 
-    if dry_run:
-        LOG.info("[DRY-RUN] Busca de leads nao executada (gastaria creditos do APIFY e gravaria leads).")
-    else:
-        action_search(config, limit)
-    action_check_replies(config, dry_run)
-    action_send(config, dry_run, limit)
-    action_dashboard(config)
+    def _busca() -> None:
+        if dry_run:
+            LOG.info("[DRY-RUN] Busca de leads nao executada (gastaria creditos do APIFY e gravaria leads).")
+        else:
+            action_search(config, limit)
+
+    for name, fn in (
+        ("busca", _busca),
+        ("respostas", lambda: action_check_replies(config, dry_run)),
+        ("envio", lambda: action_send(config, dry_run, limit)),
+        ("dashboard", lambda: action_dashboard(config, open_browser)),
+    ):
+        try:
+            fn()
+        except Exception as exc:  # uma fase com erro nao pode impedir as seguintes
+            LOG.exception("Erro na fase de %s: %s", name, exc)
 
     LOG.info("======= ROTINA CONCLUIDA =======")
 
@@ -951,6 +943,14 @@ def action_daily(config: dict, dry_run: bool, limit: int) -> None:
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
+
+def _positive_int(valor: str) -> int:
+    """Argumento --limit: inteiro >= 1 (LIMIT negativo no SQLite significa 'sem limite')."""
+    n = int(valor)
+    if n < 1:
+        raise argparse.ArgumentTypeError("--limit deve ser um inteiro maior ou igual a 1")
+    return n
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(
@@ -999,13 +999,25 @@ def main() -> None:
     )
     parser.add_argument(
         "--limit",
-        type=int,
-        default=20,
+        type=_positive_int,
+        default=None,
         metavar="N",
-        help="Numero maximo de leads por execucao (default: 20)",
+        help="Numero maximo de leads por execucao (default: leads_per_batch do perfil, ou 20)",
+    )
+
+    parser.add_argument(
+        "--no-open",
+        action="store_true",
+        default=False,
+        help="Nao abre o dashboard no browser (usado pelas tarefas agendadas)",
     )
 
     args = parser.parse_args()
+    if args.limit is None:
+        try:
+            args.limit = max(1, int(load_profile().get("leads_per_batch") or 20))
+        except Exception:
+            args.limit = 20
 
     if args.dry_run and (args.search or args.dashboard or args.mark_responded):
         parser.error("--dry-run so vale com --send, --check-replies ou --daily "
@@ -1030,7 +1042,7 @@ def main() -> None:
         action_send(config, args.dry_run, args.limit)
 
     elif args.dashboard:
-        action_dashboard(config)
+        action_dashboard(config, not args.no_open)
 
     elif args.mark_responded:
         action_mark_responded(args.mark_responded)
@@ -1039,7 +1051,7 @@ def main() -> None:
         action_check_replies(config, args.dry_run)
 
     elif args.daily:
-        action_daily(config, args.dry_run, args.limit)
+        action_daily(config, args.dry_run, args.limit, not args.no_open)
 
 
 if __name__ == "__main__":

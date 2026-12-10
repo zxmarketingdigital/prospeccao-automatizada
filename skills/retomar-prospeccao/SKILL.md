@@ -20,16 +20,22 @@ launchctl load ~/Library/LaunchAgents/com.operacao-ia.prospecting-dashboard-refr
 
 ### Windows
 
-```cmd
-schtasks /create /tn "OperacaoIA-Prospecting-Daily" /tr "python \"%USERPROFILE%\.operacao-ia\scripts\prospecting_engine.py\" --daily" /sc daily /st 08:00 /f
-schtasks /create /tn "OperacaoIA-Dashboard-Refresh" /tr "python \"%USERPROFILE%\.operacao-ia\scripts\prospecting_engine.py\" --dashboard" /sc minute /mo 30 /f
+```bash
+schtasks //change //tn "OperacaoIA-Prospecting-Daily" //enable
+schtasks //change //tn "OperacaoIA-Dashboard-Refresh" //enable
 ```
+
+(No Git Bash as barras dos parametros sao duplas `//`; no cmd/PowerShell use `/`.)
+
+Se a tarefa nao existir (erro "nao foi possivel encontrar"), recrie rodando o setup da
+automacao a partir da pasta do repositorio:
+`PYTHONUTF8=1 python setup/setup_automation.py`
 
 ## O que acontece
 
 - A automacao diaria das 08:00 e reativada
 - O refresh do dashboard de 30 em 30 minutos volta a funcionar
-- Na proxima execucao agendada, o motor busca novos leads e dispara
+- Na proxima execucao agendada (ou assim que o PC ligar, se estiver desligado as 08:00), o motor busca novos leads e dispara
 - Tudo funciona como antes da pausa
 
 ## Verificar se esta ativo

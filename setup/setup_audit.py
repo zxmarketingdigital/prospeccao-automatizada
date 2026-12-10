@@ -78,6 +78,15 @@ def _http_get(url, headers=None, timeout=8):
         return None, str(e)
 
 
+def _step_skipped(prefix):
+    """True se o aluno pulou essa etapa de proposito (checkpoint 'skipped')."""
+    try:
+        steps = json.loads(CHECKPOINT_PATH.read_text(encoding="utf-8")).get("steps", {})
+    except Exception:
+        return False
+    return any(k.startswith(prefix) and v.get("status") == "skipped" for k, v in steps.items())
+
+
 def check_config():
     """1. Config completo"""
     if not CONFIG_PATH.exists():
@@ -90,6 +99,8 @@ def check_config():
         whatsapp_configured = all(cfg.get(k) for k in WHATSAPP_CONFIG_KEYS)
         email_configured = bool(cfg.get(EMAIL_CONFIG_KEY))
         if not whatsapp_configured and not email_configured:
+            if _step_skipped("step_3_"):
+                return True, "Chaves obrigatorias presentes (canais pulados pelo aluno: so' busca de leads)", cfg
             return False, "Ao menos um canal (WhatsApp ou Email) precisa estar configurado", None
         missing_channels = []
         if not whatsapp_configured:
@@ -122,8 +133,8 @@ def check_apify(config):
     token = config.get("apify_api_token", "")
     if not token:
         return False, "Token APIFY nao configurado"
-    url = f"https://api.apify.com/v2/acts?token={token}"
-    status, _ = _http_get(url)
+    # Token no header (nao na URL): URLs aparecem em logs de servidores e proxies
+    status, _ = _http_get("https://api.apify.com/v2/acts", headers={"Authorization": f"Bearer {token}"})
     if status == 200:
         return True, f"HTTP {status} OK"
     return False, f"HTTP {status} — token invalido ou sem conexao"
@@ -172,6 +183,8 @@ def check_templates():
     if not PROSPECTING_TEMPLATES_DIR.exists():
         return False, "Diretorio de templates nao existe"
     templates = list(PROSPECTING_TEMPLATES_DIR.glob("*.json"))
+    if not templates and _step_skipped("step_4_"):
+        return True, "Etapa de mensagens pulada pelo aluno (gerar junto com os canais)"
     if not templates:
         return False, "Nenhum arquivo .json encontrado em templates/"
     valid = []
@@ -207,15 +220,15 @@ def check_scripts():
 def check_automation():
     """10. Automacao agendada"""
     if PLATFORM == "Darwin":
-        plist_path = Path.home() / "Library" / "LaunchAgents" / "com.operacao-ia.prospecting.plist"
+        plist_path = Path.home() / "Library" / "LaunchAgents" / "com.operacao-ia.prospecting-daily.plist"
         if plist_path.exists():
             return True, f"LaunchAgent encontrado: {plist_path.name}"
         return False, "LaunchAgent nao encontrado em ~/Library/LaunchAgents/"
     elif PLATFORM == "Windows":
         import subprocess
         result = subprocess.run(
-            ["schtasks", "/query", "/tn", "OperacaoIA-Prospecting"],
-            capture_output=True, text=True
+            ["schtasks", "/query", "/tn", "OperacaoIA-Prospecting-Daily"],
+            capture_output=True, text=True, errors="replace",
         )
         if result.returncode == 0:
             return True, "Tarefa agendada encontrada no Windows"
@@ -263,7 +276,7 @@ def check_checkpoints():
     try:
         data = json.loads(CHECKPOINT_PATH.read_text(encoding="utf-8"))
         steps = data.get("steps", {})
-        done = [k for k, v in steps.items() if v.get("status") == "done"]
+        done = [k for k, v in steps.items() if v.get("status") in ("done", "skipped")]
         # Checkpoints gravados com nome completo (ex: step_1_profile, step_2_apify)
         # usa prefix matching para tolerar variacao de sufixo
         expected_prefixes = [f"step_{i}_" for i in range(1, 8)]

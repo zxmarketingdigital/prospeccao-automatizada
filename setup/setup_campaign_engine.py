@@ -4,6 +4,7 @@ Etapa 6 — Instalar motor de prospeccao e executar dry-run.
 Prospeccao Automatizada
 """
 
+import os
 import shutil
 import subprocess
 import sys
@@ -65,7 +66,7 @@ SCRIPTS_TO_COPY = [
 
 # Scripts deste repositorio: sempre atualizados, para o aluno que ja' instalou
 # receber as correcoes e novidades. Os demais nao sao sobrescritos se ja' existem.
-ALWAYS_UPDATE = {"prospecting_engine.py", "copy_generator.py", "lib.py"}
+ALWAYS_UPDATE = {"prospecting_engine.py", "copy_generator.py", "lib.py", "apify_scraper.py"}
 
 
 def install_scripts():
@@ -130,11 +131,16 @@ def run_dry_run():
     print(f"  Executando: python3 {engine_path} --send --dry-run\n")
     print("  " + "-" * 55)
 
+    # UTF-8 forcado: no Windows o console padrao (cp1252) quebra com acentos/simbolos
+    env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
     result = subprocess.run(
         [sys.executable, str(engine_path), "--send", "--dry-run"],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=60,
+        env=env,
     )
 
     if result.stdout:

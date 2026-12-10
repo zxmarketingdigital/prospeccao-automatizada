@@ -20,10 +20,16 @@ launchctl unload ~/Library/LaunchAgents/com.operacao-ia.prospecting-dashboard-re
 
 ### Windows
 
-```cmd
-schtasks /delete /tn "OperacaoIA-Prospecting-Daily" /f
-schtasks /delete /tn "OperacaoIA-Dashboard-Refresh" /f
+Desativa (nao apaga) as tarefas, mantendo todas as configuracoes:
+
+```bash
+schtasks //change //tn "OperacaoIA-Prospecting-Daily" //disable
+schtasks //change //tn "OperacaoIA-Dashboard-Refresh" //disable
 ```
+
+(No Git Bash as barras dos parametros sao duplas `//`; no cmd/PowerShell use `/`.)
+
+Para confirmar: `schtasks //query //tn "OperacaoIA-Prospecting-Daily"` deve mostrar "Desabilitado"/"Disabled".
 
 ## O que acontece
 
