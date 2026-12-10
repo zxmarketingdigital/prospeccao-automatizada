@@ -253,6 +253,9 @@ def _http_json(method: str, url: str, body=None, token: str = "") -> dict:
         "Content-Type": "application/json",
         "Accept": "application/json",
     }
+    if token:
+        # Token no header (nao na URL): URLs aparecem em mensagens de erro e logs
+        headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
@@ -266,7 +269,7 @@ def _http_json(method: str, url: str, body=None, token: str = "") -> dict:
 
 def start_apify_run(token: str, query: str, limit: int, logger: logging.Logger) -> str:
     """Inicia o actor APIFY e retorna o run ID."""
-    url = f"{APIFY_BASE_URL}/acts/{APIFY_ACTOR_ID}/runs?token={token}"
+    url = f"{APIFY_BASE_URL}/acts/{APIFY_ACTOR_ID}/runs"
     payload = {
         "searchStringsArray": [query],
         "maxCrawledPlacesPerSearch": limit,
@@ -274,7 +277,7 @@ def start_apify_run(token: str, query: str, limit: int, logger: logging.Logger) 
         "countryCode": "br",
     }
     logger.info("Iniciando APIFY run: query='%s', limit=%d", query, limit)
-    result = _http_json("POST", url, body=payload)
+    result = _http_json("POST", url, body=payload, token=token)
     run_id = result.get("data", {}).get("id")
     if not run_id:
         raise RuntimeError(f"Run ID nao encontrado na resposta: {result}")
@@ -284,10 +287,10 @@ def start_apify_run(token: str, query: str, limit: int, logger: logging.Logger) 
 
 def wait_for_run(token: str, run_id: str, logger: logging.Logger) -> str:
     """Aguarda o run terminar. Retorna o dataset ID."""
-    url = f"{APIFY_BASE_URL}/actor-runs/{run_id}?token={token}"
+    url = f"{APIFY_BASE_URL}/actor-runs/{run_id}"
     deadline = time.time() + POLL_TIMEOUT
     while time.time() < deadline:
-        result = _http_json("GET", url)
+        result = _http_json("GET", url, token=token)
         status = result.get("data", {}).get("status", "")
         logger.debug("Run %s status: %s", run_id, status)
         if status == "SUCCEEDED":
@@ -302,9 +305,9 @@ def wait_for_run(token: str, run_id: str, logger: logging.Logger) -> str:
 
 def fetch_dataset_items(token: str, dataset_id: str, logger: logging.Logger) -> list:
     """Busca todos os itens do dataset APIFY."""
-    url = f"{APIFY_BASE_URL}/datasets/{dataset_id}/items?token={token}&format=json&clean=true"
+    url = f"{APIFY_BASE_URL}/datasets/{dataset_id}/items?format=json&clean=true"
     logger.info("Buscando itens do dataset %s...", dataset_id)
-    result = _http_json("GET", url)
+    result = _http_json("GET", url, token=token)
     # A resposta pode ser lista direta ou dict com 'items'
     if isinstance(result, list):
         items = result
