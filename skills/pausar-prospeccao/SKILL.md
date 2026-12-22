@@ -31,6 +31,17 @@ schtasks //change //tn "OperacaoIA-Dashboard-Refresh" //disable
 
 Para confirmar: `schtasks //query //tn "OperacaoIA-Prospecting-Daily"` deve mostrar "Desabilitado"/"Disabled".
 
+### Linux
+
+Comenta (nao apaga) as duas linhas da prospeccao no cron. O resto do agendamento fica como esta, e uma copia vai para `~/.operacao-ia/crontab-antes-da-pausa.txt`:
+
+```bash
+crontab -l > ~/.operacao-ia/crontab-antes-da-pausa.txt && \
+  sed -E '/prospecting_engine\.py --(daily|dashboard)( |$)/s/^([^#])/#PAUSADO \1/' ~/.operacao-ia/crontab-antes-da-pausa.txt | crontab -
+```
+
+Para confirmar: em `crontab -l`, as linhas da prospeccao devem comecar com `#PAUSADO`.
+
 ## O que acontece
 
 - A automacao diaria das 08:00 e suspensa
