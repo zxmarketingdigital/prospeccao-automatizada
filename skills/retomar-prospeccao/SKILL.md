@@ -31,6 +31,18 @@ Se a tarefa nao existir (erro "nao foi possivel encontrar"), recrie rodando o se
 automacao a partir da pasta do repositorio:
 `PYTHONUTF8=1 python setup/setup_automation.py`
 
+### Linux
+
+Tira o `#PAUSADO` das linhas da prospeccao no cron, sem mexer no resto. Guarda uma copia em `~/.operacao-ia/crontab-antes-de-retomar.txt`:
+
+```bash
+crontab -l > ~/.operacao-ia/crontab-antes-de-retomar.txt && \
+  sed -E '/prospecting_engine\.py --(daily|dashboard)( |$)/s/^#PAUSADO //' ~/.operacao-ia/crontab-antes-de-retomar.txt | crontab -
+```
+
+Se `crontab -l` nao mostrar nenhuma linha com `prospecting_engine.py`, o agendamento ainda nao foi criado: rode
+`python3 setup/setup_automation.py` na pasta do repositorio e cole no `crontab -e` as duas linhas que ele mostrar.
+
 ## O que acontece
 
 - A automacao diaria das 08:00 e reativada
@@ -51,6 +63,14 @@ launchctl list | grep operacao-ia
 ```cmd
 schtasks /query /tn "OperacaoIA-Prospecting-Daily"
 ```
+
+### Linux
+
+```bash
+crontab -l | grep prospecting_engine
+```
+
+As linhas nao podem comecar com `#`.
 
 ## Observacoes
 
