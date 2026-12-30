@@ -26,6 +26,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from functools import lru_cache
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
@@ -41,8 +42,10 @@ from lib import (
     load_config,
     load_profile,
     mask_phone,
+    normalize_intl_phone,
     now_iso,
     open_in_browser,
+    profile_country,
 )
 from copy_generator import get_email_subject, get_link_agenda, get_message
 
@@ -214,6 +217,12 @@ def _advance_step(conn: sqlite3.Connection, prospect_id: int, step: int) -> None
     conn.commit()
 
 
+@lru_cache(maxsize=1)
+def _pais_do_perfil() -> str:
+    """Pais da prospeccao, lido uma vez por execucao."""
+    return profile_country(load_profile())
+
+
 def _phone_variants(phone: str) -> list:
     """
     Formas equivalentes de um telefone para comparar com o que a Evolution devolve.
@@ -224,9 +233,14 @@ def _phone_variants(phone: str) -> list:
     digitos = re.sub(r"\D", "", phone or "")
     if not digitos:
         return []
-    if len(digitos) in (10, 11):
+    pais = _pais_do_perfil()
+    if pais != "BR":
+        digitos = normalize_intl_phone(phone, pais) or digitos
+    elif len(digitos) == 10 or (len(digitos) == 11 and digitos[2] == "9"):
         # Celular/fixo brasileiro gravado so com DDD + numero. Sem ambiguidade: com DDI o
         # numero tem 12 ou 13 digitos, entao 10/11 digitos iniciados em 55 sao do DDD 55 (RS).
+        # 11 digitos sem o 9 na terceira posicao nao e' celular daqui: e' lead de outro pais,
+        # ja' com DDI (Espanha, EUA), de quem mudou o pais do perfil.
         digitos = "55" + digitos
     variantes = [digitos]
     if digitos.startswith("55"):

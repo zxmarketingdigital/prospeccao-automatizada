@@ -32,7 +32,7 @@ os segmentos do perfil.
 
 ## O que acontece
 
-1. APIFY busca leads de cada segmento do perfil e descarta os de fora do estado (quantidade: `leads_per_batch` do perfil)
+1. APIFY busca leads de cada segmento do perfil e descarta os de fora do estado (no Brasil) ou do pais escolhido (quantidade: `leads_per_batch` do perfil)
 2. Copy personalizada e gerada para cada lead (com o link da agenda, se estiver configurado)
 3. Mensagens enviadas via WhatsApp e Email com rate limiter ativo
 4. Resultados registrados no banco de dados (prospects.db)

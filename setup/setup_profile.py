@@ -15,10 +15,13 @@ sys.path.insert(0, str(ROOT_DIR / "scripts"))
 from copy_generator import normalize_link_agenda
 from lib import (
     CONFIG_PATH,
+    COUNTRIES,
     PLATFORM,
+    countries_label,
     load_config,
     mark_checkpoint,
     now_iso,
+    resolve_country,
     save_profile,
 )
 
@@ -89,6 +92,14 @@ def run_questionnaire():
     while not target_location:
         print("  Campo obrigatorio. Informe a cidade ou regiao.")
         target_location = ask("Cidade/regiao")
+
+    # 4b. Pais (define onde a busca roda e o codigo dos telefones)
+    print()
+    print("  Em qual pais fica essa cidade ou regiao?")
+    country = resolve_country(ask("Pais", default="Brasil"))
+    while not country:
+        print(f"  Ainda nao atendemos esse pais. Opcoes: {countries_label()}")
+        country = resolve_country(ask("Pais", default="Brasil"))
 
     # 5. Servico principal
     print()
@@ -169,6 +180,7 @@ def run_questionnaire():
         "sender_name": sender_name,
         "target_segments": target_segments,
         "target_location": target_location,
+        "country": country,
         "service_description": service_description,
         "price_range": price_range,
         "leads_per_batch": leads_per_batch,
@@ -193,6 +205,7 @@ def print_summary(profile):
     segments_str = ", ".join(profile["target_segments"]) if profile["target_segments"] else "(nenhum)"
     print(f"  Segmentos-alvo    : {segments_str}")
     print(f"  Cidade/Regiao     : {profile['target_location']}")
+    print(f"  Pais              : {COUNTRIES[profile['country']]['nome']}")
     print(f"  Servico principal : {profile['service_description']}")
     print(f"  Faixa de preco    : {profile['price_range']}")
     print()

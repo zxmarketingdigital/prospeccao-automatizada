@@ -27,7 +27,7 @@ A partir daí o setup é guiado — 9 etapas, cada uma com explicação, execuç
 ## O que o setup instala
 
 - **Motor de prospecção** que busca e qualifica leads
-- **Scraper APIFY** do Google Maps por nicho
+- **Scraper APIFY** do Google Maps por nicho, no Brasil ou fora (Portugal, Angola, Espanha, Estados Unidos e outros): você escolhe o país na Etapa 1
 - **Evolution API** no seu computador, com seu WhatsApp conectado por QR Code
 - **Rate-limiter anti-bloqueio** (30 WhatsApp/dia, 200 e-mails/dia)
 - **Gerador de mensagens personalizadas** por segmento
@@ -55,7 +55,7 @@ Antes de cada follow-up o motor consulta a sua Evolution API: se o lead mandou m
 ```bash
 python3 ~/.operacao-ia/scripts/prospecting_engine.py --check-replies            # confere e marca
 python3 ~/.operacao-ia/scripts/prospecting_engine.py --check-replies --dry-run  # só mostra, não grava
-python3 ~/.operacao-ia/scripts/prospecting_engine.py --mark-responded 5585999990000  # marcar à mão
+python3 ~/.operacao-ia/scripts/prospecting_engine.py --mark-responded 5585999990000  # marcar à mão (com o código do país)
 ```
 
 Na dúvida o motor não envia: se a Evolution estiver fora do ar na hora, o follow-up daquele lead espera a próxima rodada. Sem a Evolution configurada (só e-mail), o motor avisa e você marca quem respondeu com `--mark-responded`. A conferência vê respostas que chegam pelo número do próprio WhatsApp conectado; contatos que o WhatsApp esconde atrás de um identificador sem telefone (`@lid`) precisam ser marcados à mão.

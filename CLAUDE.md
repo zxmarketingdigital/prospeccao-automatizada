@@ -100,13 +100,22 @@ O script vai:
 - Salvar em `~/.operacao-ia/config/prospecting_profile.json`
 - Mostrar resumo visual para confirmar
 
+Prospeccao fora do Brasil: o questionario pergunta o pais (padrao: Brasil). Ele define onde a busca roda e o codigo dos telefones. Paises atendidos: Brasil, Portugal, Angola, Mocambique, Cabo Verde, Espanha, Estados Unidos, Canada, Reino Unido, Irlanda, Franca, Alemanha, Italia, Suica, Luxemburgo, Belgica e Holanda.
+
+Aluno que ja tinha instalado e prospecta fora do Brasil:
+1. Atualize esta pasta com `git pull`
+2. Acrescente `"country": "PT"` (a sigla do pais dele) em `~/.operacao-ia/config/prospecting_profile.json`, sem mexer no resto
+3. Rode `python3 setup/setup_campaign_engine.py`: atualiza os scripts instalados e simula um envio, sem mandar nada
+
+As mensagens prontas sao em portugues do Brasil. Para outro pais, ofereca adaptar os templates na etapa de copy.
+
 Apos o script terminar:
 
 "Perfil de prospeccao configurado!
 
 Voce definiu:
 - Segmentos: {segmentos}
-- Cidade: {cidade}
+- Cidade: {cidade} ({pais})
 - Canais: {canais}
 
 Pronto para a Etapa 2?"

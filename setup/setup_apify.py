@@ -17,14 +17,18 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT_DIR = SCRIPT_DIR.parent
 sys.path.insert(0, str(ROOT_DIR / "scripts"))
+from apify_scraper import UNKNOWN_COUNTRY_MSG, build_query
 from lib import (
+    COUNTRIES,
     CONFIG_PATH,
     PLATFORM,
     SCRIPTS_DIR,
+    countries_label,
     ensure_structure,
     load_config,
     load_profile,
     mark_checkpoint,
+    profile_country,
     save_config,
 )
 
@@ -98,7 +102,7 @@ def validate_token(token):
 # Execucao do ator
 # ---------------------------------------------------------------------------
 
-def run_test_search(token, query):
+def run_test_search(token, query, country="BR"):
     print(f"\n  Executando busca de teste: \"{query}\" (limite 5)...")
 
     # Iniciar run
@@ -107,8 +111,8 @@ def run_test_search(token, query):
     payload = {
         "searchStringsArray": [query],
         "maxCrawledPlacesPerSearch": 5,
-        "language": "pt-BR",
-        "countryCode": "br",
+        "language": COUNTRIES[country]["idioma"],
+        "countryCode": country.lower(),
     }
     try:
         run_data = _json_post(run_url, payload, headers=auth_headers)
@@ -180,14 +184,15 @@ def show_leads(leads):
 # ---------------------------------------------------------------------------
 
 def install_scraper_script():
-    src = ROOT_DIR / "scripts" / "apify_scraper.py"
-    if not src.exists():
-        print("  [aviso] scripts/apify_scraper.py nao encontrado — pulando copia.")
-        return
     SCRIPTS_DIR.mkdir(parents=True, exist_ok=True)
-    dest = SCRIPTS_DIR / "apify_scraper.py"
-    shutil.copy2(src, dest)
-    print(f"  apify_scraper.py copiado para {dest}")
+    # lib.py vai junto: o scraper usa a tabela de paises dela
+    for nome in ("lib.py", "apify_scraper.py"):
+        src = ROOT_DIR / "scripts" / nome
+        if not src.exists():
+            print(f"  [aviso] scripts/{nome} nao encontrado — pulando copia.")
+            continue
+        shutil.copy2(src, SCRIPTS_DIR / nome)
+        print(f"  {nome} copiado para {SCRIPTS_DIR / nome}")
 
 
 # ---------------------------------------------------------------------------
@@ -261,14 +266,20 @@ def main():
     else:
         segment = ask("  Qual segmento de negocios para buscar?", "clinica de estetica")
 
-    query = f"{segment} em {city}"
+    country = profile_country(profile)
+    if not country:
+        print("  " + UNKNOWN_COUNTRY_MSG % (profile.get("country"), countries_label()))
+        print("  Corrija o pais rodando de novo a Etapa 1: python3 setup/setup_profile.py")
+        sys.exit(1)
+
+    query = build_query(segment, city, country)
 
     print(f"\n  Consulta configurada: \"{query}\"")
     executar = ask("  Executar busca de teste no Google Maps? (s/n)", "s").lower()
 
     leads = []
     if executar == "s":
-        leads = run_test_search(token, query)
+        leads = run_test_search(token, query, country)
         show_leads(leads)
     else:
         print("  Busca de teste pulada.")
