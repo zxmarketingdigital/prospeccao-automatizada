@@ -20,6 +20,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 
 from lib import (
+    COUNTRIES,
+    DEFAULT_COUNTRY,
     PLATFORM,
     PROSPECTS_DB_PATH,
     PROSPECTING_LOGS_DIR,
@@ -28,12 +30,17 @@ from lib import (
     ensure_structure,
     now_iso,
     mask_phone,
+    countries_label,
+    normalize_intl_phone,
+    profile_country,
+    strip_accents,
 )
 
 APIFY_ACTOR_ID = "nwua9Gu5YrADL7ZDj"
 APIFY_BASE_URL = "https://api.apify.com/v2"
 POLL_INTERVAL = 5       # segundos entre verificacoes de status
 POLL_TIMEOUT = 300      # 5 minutos maximos de espera
+UNKNOWN_COUNTRY_MSG = "Pais do perfil nao reconhecido: '%s'. Use um destes: %s"
 
 # ---------------------------------------------------------------------------
 # Logging
@@ -143,10 +150,12 @@ def insert_lead(conn: sqlite3.Connection, lead: dict) -> bool:
 # Normalizacao e pontuacao
 # ---------------------------------------------------------------------------
 
-def normalize_phone(raw: str):
-    """Remove nao-digitos, garante codigo +55, 12-13 digitos total."""
+def normalize_phone(raw: str, country: str = DEFAULT_COUNTRY):
+    """So digitos, com o DDI do pais. Brasil: garante o 55, 12-13 digitos total."""
     if not raw:
         return None
+    if country != "BR":
+        return normalize_intl_phone(raw, country)
     digits = re.sub(r"\D", "", raw)
     if not digits:
         return None
@@ -180,11 +189,11 @@ def has_real_site(website) -> bool:
     )
 
 
-def score_lead(item: dict) -> float:
+def score_lead(item: dict, country: str = DEFAULT_COUNTRY) -> float:
     """Pontua lead de 0 a 10 com base nos fatores do spec."""
     score = 0.0
     phone = item.get("phone") or item.get("phoneUnformatted") or ""
-    if normalize_phone(phone):
+    if normalize_phone(phone, country):
         score += 2
     if item.get("email"):
         score += 1
@@ -242,13 +251,6 @@ UF_NAMES = {
 }
 
 
-def _strip_accents(text: str) -> str:
-    import unicodedata
-    return "".join(
-        c for c in unicodedata.normalize("NFKD", text or "") if not unicodedata.combining(c)
-    ).lower()
-
-
 def location_uf(location: str) -> str:
     """Extrai a sigla do estado do fim da localizacao ('Fortaleza CE' -> 'CE')."""
     tokens = re.split(r"[\s,\-/]+", (location or "").strip())
@@ -257,33 +259,37 @@ def location_uf(location: str) -> str:
     return ""
 
 
-def item_in_region(item: dict, location: str) -> bool:
-    """True se o resultado do Google Maps e' do mesmo estado da busca.
+def item_in_region(item: dict, location: str, country: str = DEFAULT_COUNTRY) -> bool:
+    """True se o resultado do Google Maps e' do mesmo estado (Brasil) ou pais da busca.
 
     O Google Maps as vezes devolve empresas de outras cidades/estados.
     Sem sigla de estado na localizacao, ou sem endereco no item, nao filtra.
+    Fora do Brasil compara o pais: as siglas de UF daqui existem la' com outro
+    sentido ("Philadelphia PA" nao e' no Para).
     """
+    if country != "BR":
+        return (item.get("countryCode") or country).upper() == country
     uf = location_uf(location)
     if not uf:
         return True
-    state = _strip_accents(item.get("state") or "")
+    state = strip_accents(item.get("state") or "")
     address = item.get("address") or ""
     if not state and not address:
         return True
     if state:
         return state in (uf.lower(), UF_NAMES[uf])
-    addr = _strip_accents(address)
+    addr = strip_accents(address)
     return bool(re.search(rf"\b{uf.lower()}\b", addr)) or UF_NAMES[uf] in addr
 
 
-def map_item_to_lead(item: dict, segment: str, location: str) -> dict:
+def map_item_to_lead(item: dict, segment: str, location: str, country: str = DEFAULT_COUNTRY) -> dict:
     """Converte item da API APIFY para o formato do banco de dados."""
     raw_phone = (
         item.get("phone")
         or item.get("phoneUnformatted")
         or ""
     )
-    phone = normalize_phone(raw_phone)
+    phone = normalize_phone(raw_phone, country)
 
     rating = item.get("totalScore") or item.get("rating")
     reviews = item.get("reviewsCount") or 0
@@ -295,7 +301,7 @@ def map_item_to_lead(item: dict, segment: str, location: str) -> dict:
         "rating": float(rating) if rating is not None else None,
         "reviews_count": int(reviews),
     }
-    score = score_lead(item)
+    score = score_lead(item, country)
     temp = temperature_from_score(score)
 
     lead = {
@@ -344,14 +350,27 @@ def _http_json(method: str, url: str, body=None, token: str = "") -> dict:
         raise RuntimeError(f"Erro de conexao em {url}: {exc.reason}") from exc
 
 
-def start_apify_run(token: str, query: str, limit: int, logger: logging.Logger) -> str:
+def build_query(segment: str, location: str, country: str = DEFAULT_COUNTRY) -> str:
+    """Texto da busca no Google Maps. Fora do Brasil leva o nome do pais junto."""
+    if country == "BR":
+        return f"{segment} em {location}"
+    pais = COUNTRIES[country]
+    ligacao = " em " if pais["idioma"].startswith("pt") else " "
+    query = f"{segment}{ligacao}{location}"
+    if strip_accents(pais["nome"]) not in strip_accents(location):
+        query += f", {pais['nome']}"
+    return query
+
+
+def start_apify_run(token: str, query: str, limit: int, logger: logging.Logger,
+                    country: str = DEFAULT_COUNTRY) -> str:
     """Inicia o actor APIFY e retorna o run ID."""
     url = f"{APIFY_BASE_URL}/acts/{APIFY_ACTOR_ID}/runs"
     payload = {
         "searchStringsArray": [query],
         "maxCrawledPlacesPerSearch": limit,
-        "language": "pt-BR",
-        "countryCode": "br",
+        "language": COUNTRIES[country]["idioma"],
+        "countryCode": country.lower(),
     }
     logger.info("Iniciando APIFY run: query='%s', limit=%d", query, limit)
     result = _http_json("POST", url, body=payload, token=token)
@@ -489,7 +508,12 @@ def main():
         logger.error("--location obrigatorio (ou defina default_location no perfil)")
         sys.exit(1)
 
-    query = f"{segment} em {location}"
+    country = profile_country(profile)
+    if not country:
+        logger.error(UNKNOWN_COUNTRY_MSG, profile.get("country"), countries_label())
+        sys.exit(1)
+
+    query = build_query(segment, location, country)
     logger.info("Iniciando busca: '%s' | limite: %d", query, args.limit)
 
     # Inicializa DB
@@ -497,7 +521,7 @@ def main():
 
     # Executa APIFY
     try:
-        run_id     = start_apify_run(apify_token, query, args.limit, logger)
+        run_id     = start_apify_run(apify_token, query, args.limit, logger, country)
         dataset_id = wait_for_run(apify_token, run_id, logger)
         items      = fetch_dataset_items(apify_token, dataset_id, logger)
     except (RuntimeError, TimeoutError) as exc:
@@ -514,7 +538,9 @@ def main():
     saved_leads = []
 
     for item in items:
-        lead = map_item_to_lead(item, segment, location)
+        if country != "BR" and not item_in_region(item, location, country):
+            continue
+        lead = map_item_to_lead(item, segment, location, country)
 
         if not lead["phone"]:
             logger.debug("Lead sem telefone valido ignorado: %s", lead["business_name"])
@@ -587,18 +613,23 @@ def run_search(config: dict, limit: int = 20, segment: str = "", location: str =
         logger.error("segment e location sao obrigatorios para a busca")
         return 0
 
+    country = profile_country(profile)
+    if not country:
+        logger.error(UNKNOWN_COUNTRY_MSG, profile.get("country"), countries_label())
+        return 0
+
     # Rotaciona bairros/cidades (search_areas do perfil) para nao repetir sempre
     # o mesmo top-N do Google Maps, que o deduplicador descartaria inteiro.
     if not explicit_location and profile.get("search_areas"):
         location = next_search_area(profile["search_areas"], segment)
 
-    query = f"{segment} em {location}"
+    query = build_query(segment, location, country)
     conn  = init_db(PROSPECTS_DB_PATH)
     supa_url = config.get("supabase_url", "")
     supa_key = config.get("supabase_service_role_key", "")
 
     try:
-        run_id     = start_apify_run(apify_token, query, limit, logger)
+        run_id     = start_apify_run(apify_token, query, limit, logger, country)
         dataset_id = wait_for_run(apify_token, run_id, logger)
         items      = fetch_dataset_items(apify_token, dataset_id, logger)
     except (RuntimeError, TimeoutError) as exc:
@@ -615,10 +646,10 @@ def run_search(config: dict, limit: int = 20, segment: str = "", location: str =
         if item.get("permanentlyClosed"):
             closed += 1
             continue
-        if not item_in_region(item, location):
+        if not item_in_region(item, location, country):
             out_of_region += 1
             continue
-        lead = map_item_to_lead(item, segment, location)
+        lead = map_item_to_lead(item, segment, location, country)
         if not lead["phone"]:
             continue
         if phone_exists(conn, lead["phone"]):
